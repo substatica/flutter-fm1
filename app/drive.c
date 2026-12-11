@@ -3,7 +3,9 @@
 /* The stick's probe (docs/DESIGN.md §3, M1's first stage). The settings page's USB PORT row makes the port a host
  * (STICK) or a device again (COMPUTER). It is never saved: every start is a device, so the FM-1 can always be updated.
  * A stick found is named, sized and mounted, its /LOOPS listed, and its speed measured:
- *   - raw reads of 512 B, 4 KiB (a page) and 16 KiB a command, from three places 4 MiB apart;
+ *   - raw reads of 512 B, 4 KiB (a page) and 16 KiB a command, from four places 4 MiB apart. The 4 KiB reads go
+ *     twice: first with their packets moved by the main loop (as felucca-bsp's first stage did), then, as in every
+ *     other phase, by USB0's interrupt (its second stage), to compare;
  *   - 4 KiB and then 16 KiB writes into a scratch file, /FLUTTER.TMP (1 MiB, made contiguous first);
  *   - that file read back in 16 KiB and checked byte for byte, then deleted.
  * A stick's start is logged step by step (plat_drive_trace), and one that will not start is tried again, slowly
@@ -23,11 +25,11 @@
 #define DRV_NB 8u                               /* the histogram's buckets: under 1, 2, 5, 10, 20, 50, 100 ms, more */
 static uint8_t drv_buf[DRV_BUF] __attribute__((aligned(4))) PLAT_POOL;
 
-enum { DP_IDLE, DP_LIST, DP_R512, DP_R4K, DP_R16K, DP_W4K, DP_W16K, DP_BACK, DP_DONE };
-static const char *const DP_NAME[DP_DONE] = {"", "list", "read 512 B", "read 4 KiB", "read 16 KiB", "write 4 KiB",
-                                             "write 16 KiB", "read back 16 KiB"};
-static const uint32_t DP_SIZE[DP_DONE] = {0, 0, 512u, 4096u, 16384u, 4096u, 16384u, 16384u};
-static const uint32_t DP_COUNT[DP_DONE] = {0, 0, 256u, 128u, 64u, 128u, 32u, 64u};   /* (the file: 512 + 512 KiB) */
+enum { DP_IDLE, DP_LIST, DP_R512, DP_R4KM, DP_R4K, DP_R16K, DP_W4K, DP_W16K, DP_BACK, DP_DONE };
+static const char *const DP_NAME[DP_DONE] = {"", "list", "read 512 B", "read 4 KiB (main loop)", "read 4 KiB",
+                                             "read 16 KiB", "write 4 KiB", "write 16 KiB", "read back 16 KiB"};
+static const uint32_t DP_SIZE[DP_DONE] = {0, 0, 512u, 4096u, 4096u, 16384u, 4096u, 16384u, 16384u};
+static const uint32_t DP_COUNT[DP_DONE] = {0, 0, 256u, 128u, 128u, 64u, 128u, 32u, 64u};   /* (the file: 512 + 512 KiB) */
 static const uint8_t DRV_MS[DRV_NB - 1u] = {1, 2, 5, 10, 20, 50, 100};
 
 static struct {
@@ -66,6 +68,7 @@ static void drv_close(int remove)               /* the scratch file closed, and 
 
 static void drv_stop(void)                      /* the test stopped, the stick unmounted */
 {
+    plat_drive_irq(1);
     drv_close(1);
     if (drv.mounted)
         plat_drive_stop();
@@ -87,7 +90,8 @@ static void drv_switch(int on)                  /* the row: the port a host for 
 
 static void drv_phase(uint32_t p)               /* the next phase, its counts from zero */
 {
-    uint32_t k, c[6];
+    uint32_t k, c[16];
+    plat_drive_irq(p != DP_R4KM);               /* (the packets moved by the main loop in that phase alone, to compare) */
     plat_drive_timing(c);                       /* (its packets' times from here: the files' own calls left out) */
     drv.phase = (uint8_t)p;
     drv.i = drv.ticks = drv.max = 0;
@@ -105,6 +109,7 @@ static void drv_ft_log(void);
 static void drv_fail(const char *what)
 {
     dbg_log("stick test, %s: failed after %u commands (%s); stopped", DP_NAME[drv.phase], drv.i, what);
+    plat_drive_irq(1);
     drv_ft_log();
     app_say("STICK TEST", "FAILED");
     drv_say("Test failed: see the log");
@@ -227,6 +232,12 @@ static void drv_event(uint32_t w0, uint32_t w1)
                 at ? t : "no events", c, ms, n);
         break;
     }
+    case 0xF7:
+        if (st == 1u)
+            dbg_log("stick: USB0's interrupt came (%u in %u ms): it moves the commands' packets", n, ms);
+        else
+            dbg_log("stick: USB0's interrupt did not come in %u ms: the main loop moves the commands' packets", ms);
+        break;
     case 0xF9:
         dbg_log("stick: a failure, %u s after its start, in command %u", ms, n);
         break;
@@ -356,13 +367,17 @@ static void drv_end_phase(void)                 /* a phase's line in the log, an
             "10 %u, 20 %u, 50 %u, 100 %u, more %u", DP_NAME[drv.phase], drv.i, drv.kbs[drv.phase], mean / 1000u,
             mean % 1000u, drv.max / (1000u * PLAT_TICKS_PER_US), h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
     {                                           /* where a packet's time went (tenths of a microsecond), for stage 2 */
-        uint32_t c[6], d;
+        static const char *const WHO[3] = {"the main loop", "the interrupt", "the main loop (no interrupt)"};
+        uint32_t c[16], d;
         plat_drive_timing(c);
         d = (c[4] ? c[4] : 1u) * (c[0] ? c[0] : 1u);
-        dbg_log("stick test, %s: %u packets, each %u.%u us setting up, %u.%u us on the bus, %u.%u us taking it; "
-                "an SIE register read %u.%u us", DP_NAME[drv.phase], c[0], c[1] * 10u / d / 10u, c[1] * 10u / d % 10u,
-                c[2] * 10u / d / 10u, c[2] * 10u / d % 10u, c[3] * 10u / d / 10u, c[3] * 10u / d % 10u,
-                c[5] * 10u / (16u * (c[4] ? c[4] : 1u)) / 10u, c[5] * 10u / (16u * (c[4] ? c[4] : 1u)) % 10u);
+        dbg_log("stick test, %s: %u packets moved by %s (%u interrupts), each %u.%u us setting up, %u.%u us on the bus, "
+                "%u.%u us taking it; an SIE register read %u.%u us", DP_NAME[drv.phase], c[0], c[6] < 3u ? WHO[c[6]] :
+                "?", c[7], c[1] * 10u / d / 10u, c[1] * 10u / d % 10u, c[2] * 10u / d / 10u, c[2] * 10u / d % 10u,
+                c[3] * 10u / d / 10u, c[3] * 10u / d % 10u, c[5] * 10u / (16u * (c[4] ? c[4] : 1u)) / 10u,
+                c[5] * 10u / (16u * (c[4] ? c[4] : 1u)) % 10u);
+        dbg_log("stick test, %s: packets by their time on the bus: under 60 us %u, 80 %u, 100 %u, 150 %u, 300 %u, "
+                "1 ms %u, 3 ms %u, more %u", DP_NAME[drv.phase], c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]);
     }
     if (drv.phase == DP_R16K) {                 /* the writes next: the scratch file, made contiguous */
         FRESULT fr = f_open(&drv_f, PLAT_DRIVE_PATH DRV_FILE, FA_CREATE_ALWAYS | FA_WRITE | FA_READ);

@@ -172,9 +172,16 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
   - **Stage 1, this patch:** each command blocks the main loop until it is done, with the audio interrupt running
     on. The calls are `usb_drive_read` and `usb_drive_write`, up to 128 sectors a command. A packet the stick holds
     back waits up to 3 s. That is enough for the probe (mount, list, the speed test), but not for streaming.
-  - **Stage 2, after the speed test on the device:** a transfer becomes a state machine (CBW, data in or out a packet
-    at a time, CSW). It is stepped from the main loop (`APP_LOOP`) within a time budget and never waits on the stick,
-    as fm1-base's SD streams do (`plat_sd_read_next`), or it is driven by the USB interrupt.
+  - **Stage 2, after the speed test on the device:** a command becomes a state machine (`ux`: CBW, data in or out a
+    packet at a time, CSW), driven by USB0's interrupt. The speed test showed why (Bandwidth, below): packets the main
+    loop waits on stop for each of the render's bursts. The interrupt is the SIE's (number 9, enabled by CON0 bit 11;
+    SOURCES #5), at priority 4, above the audio (3), as fm1-base's SD read-ahead. It is on only while a command runs,
+    and only it touches the SIE then. It handles each packet's end and starts the next. The main loop starts a command
+    and waits for its end, and it handles the timeouts and the recovery as in stage 1. A stick's start tries the
+    interrupt (a SOF comes each millisecond). If none comes, the main loop steps the same machine, as stage 1 did, and
+    so it does when asked (`plat_drive_irq(0)`), and if the interrupt keeps coming with nothing pending (it then turns
+    itself off). The calls still block: the next step is `start` and `poll` on the same machine, so `tp_stream`
+    never waits (`tp_io_t`, §4).
   - Recovery:
     - A data stage the stick stalls has its halt cleared, and then its CSW is read.
     - A transport that fails (a phase error, a CSW of another command, a timeout) gets BOT's reset recovery, and
@@ -265,6 +272,13 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
     - The tenth, with the 100 ms way first: frames went out after the first reset this time (no babble), the stick
       started 104 ms after SET_CONFIGURATION, 0.48 s after the port became a host, and the speed test passed as
       before (reads 414, 442 and 455 KiB/s, writes 440 and 432 KiB/s, read back right).
+    - The eleventh timed each packet (Bandwidth, below): about 131 µs from its start to its end, and only about 5 µs
+      of the processor's work. It started as the tenth did, and its rates were the same.
+    - The twelfth, stage 2's first build, crashed when the stick had started (CPU exception, at the write of the
+      interrupt's vector). fm1-base write-protects the vectors once the boot has attached its own
+      (`fm1_guard_lock_top`), so a vector attached later opens that window around the write, as its radio does.
+    - The thirteenth, with that fixed: the interrupt came at the start, and the speed test passed at about twice
+      stage 1's rates (Bandwidth, below), the file read back right. The audio had no late blocks.
 - `patches/fm1-base/0001-usb-drive.patch`: `usb_drive = true` in fm1.toml (it needs `usb_host`) turns
   `FELUCCA_USB_HOST_MSC` on and gives the app `plat_drive_*`, as `plat_sd_*`:
   - start (FatFs mounted on the stick, as `PLAT_DRIVE_PATH`), stop, state, what (an error's words), sectors, name,
@@ -277,12 +291,14 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
 - **The probe** (`app/drive.c`), stage 1's test on the device. The settings page's USB PORT row (§6) makes the port a
   host. A stick found is logged (its name and size), mounted, and its `/LOOPS` listed. Then it is timed:
   - raw reads: 256 of 512 B, 128 of 4 KiB and 64 of 16 KiB a command, each kind 4 MiB from the last, so the
-    stick's own cache does not help;
+    stick's own cache does not help. The 4 KiB reads go twice: first with their packets moved by the main loop,
+    then by the interrupt, as every other phase is (stage 2);
   - writes into a scratch file, `/FLUTTER.TMP` (1 MiB, made contiguous with `f_expand`): 128 of 4 KiB, then 32 of
     16 KiB;
   - the file read back in 16 KiB and checked byte for byte, then deleted.
   Nothing else is written; the masters in `/LOOPS` are only listed. Each phase logs its rate, its mean and longest
-  command, and a histogram of the commands' times (under 1, 2, 5, 10, 20, 50, 100 ms, more). The row then shows
+  command, and a histogram of the commands' times (under 1, 2, 5, 10, 20, 50, 100 ms, more). It also logs where its
+  packets' time went, who moved them, and a histogram of the packets' times (`plat_drive_timing`). The row then shows
   "R *read* W *write* KB/S", at 16 KiB a command. Commands run for 8 ms of each pass of the main loop, so the audio
   plays on and the screen keeps up. The log waits in its RAM ring while the port is a host (§8.2).
 - Tests: felucca-bsp's USB host model (`tests/run_usb_host_tests.sh`, mode `host-msc`) with a modelled stick. It is a
@@ -320,7 +336,8 @@ Two things help, once M1 has measured a real stick:
 - Telling the player what fits: the screen shows the drive's load, and slower tape speeds cost less.
 
 **The gate for M1:** about 500 KB/s sustained reads in 4 KiB commands, and the stick's worst write stall. If a stick
-cannot do it, we drop to fewer decks, or 7½ ips by default.
+cannot do it, we drop to fewer decks, or 7½ ips by default. The first stick passes it with stage 2 (702 KB/s, below);
+its worst write stall so far is 40 ms, and other sticks are still to be tried.
 
 **Measured (stage 1, 2026-12-11)**, the probe's speed test on the FM-1 with the 4 GB "General UDisk", directly on the
 port. Each command blocks, with the audio interrupt running:
@@ -338,12 +355,45 @@ port. Each command blocks, with the audio interrupt running:
   keep the drive 78 % busy, and a deck recording as well would take it to about 98 %.
 - The rate hardly changes with the command's size, and reads and writes run at the same rate. So a command costs
   little, and the time goes into the packets: about 140 µs for each 64 bytes, where full speed has room for about
-  19 a 1 ms frame. The host's own handling of each packet (one at a time, waited on by polling) probably sets the
-  pace, not the stick. Merging pages into longer commands would not help much; stage 2's transfer is the place to
-  look. To see where a packet's time goes, the probe also logs, for each phase, its packets' mean time setting up
-  (their buffer and the SIE's writes), on the bus (from the packet started until the controller says it is done) and
-  taking it (its count read, released), and what one SIE register read costs (`plat_drive_timing`).
+  19 a 1 ms frame. Merging pages into longer commands would not help much.
+- Where a packet's time goes (the eleventh device test, `plat_drive_timing`): about 2 to 4 µs setting it up (its
+  buffer, the SIE's writes), about 131 µs from its start to its end (117 µs at 512 B a command), and 1 to 4 µs
+  taking it (its count read, the packet released). One SIE register read costs 0.4 µs. So the processor's own work
+  is about 5 µs a packet, and the wait is the rest. The audio render explains the wait. It takes 58 % of the
+  processor (`stat`: 3.3 ms of each 5.8 ms block). While it runs, the main loop does not, so the packet under way
+  ends and the bus then idles until the render is done. A packet takes about 55 µs on the wire, so the main loop's
+  42 % gives about 0.42 × 64 B / 60 µs ≈ 450 KB/s, as measured. Commands of 512 B show it too: most take under 1 ms,
+  and one in six takes 2 to 5 ms (a burst). fm1-base's SD read-ahead met the same and moved its transfers into an
+  interrupt above the audio: 366 KB/s polled, 702 KB/s that way. So stage 2 moves the packets in USB0's interrupt
+  (above). The probe now also logs, for each phase, who moved the packets and a histogram of their times. The 4 KiB
+  reads go once each way.
 - No write stalled for long (40 ms at most), but 160 writes is a small sample.
+
+**Measured (stage 2, 2026-12-11)**, the same stick and test, the packets moved by USB0's interrupt (one phase by the
+main loop, to compare):
+
+| Phase | Packets moved by | Rate | Mean command | A packet's wait |
+| --- | --- | --- | --- | --- |
+| Read 512 B a command (256) | the interrupt | 412 KiB/s | 1.2 ms | 63 µs |
+| Read 4 KiB (128) | the main loop | 428 KiB/s | 9.3 ms | 133 µs |
+| Read 4 KiB (128) | the interrupt | 686 KiB/s | 5.8 ms | 57 µs |
+| Read 16 KiB (64) | the interrupt | 942 KiB/s | 17 ms | 56 µs |
+| Write 4 KiB (128) | the interrupt | 717 KiB/s | 5.6 ms (longest 10) | 60 µs |
+| Write 16 KiB (32) | the interrupt | 726 KiB/s | 22 ms | 60 µs |
+| The file read back, 16 KiB | the interrupt | 731 KiB/s, every byte right | 22 ms | 56 µs |
+
+- The render was the cause. With the main loop moving them, 7470 of the 8448 packets took under 60 µs and 194 took
+  over 3 ms (a burst). With the interrupt, none took over 1 ms.
+- **The gate is passed:** 686 KiB/s (702 KB/s) in 4 KiB commands. Four decks at speed 1 (353 KB/s) would keep the
+  drive about half busy, and a deck recording as well (441 KB/s) about 63 %.
+- The cost, over the test's minute: the processor's peak 64 % (58 % without the stick), the render's longest block
+  3.8 ms (3.4 ms) as the interrupt preempts it, no late blocks. About one interrupt a packet, and a SOF's each
+  millisecond.
+- What is left: a 4 KiB command's 66 packets take about 3.8 ms on the bus, but the command takes 5.8 ms. The main loop
+  still begins each command and sees its end, and it waits out a burst for about half of them. 16 KiB commands hide
+  it (942 KiB/s), as 512 B ones show it (412 KiB/s). Merging adjacent pages into one command, or the interrupt
+  starting the next command queued (as the SD read-ahead chains its runs), would take most of it back. Neither is
+  needed for the gate.
 
 ## 4. The engine (`app/dsp`)
 
