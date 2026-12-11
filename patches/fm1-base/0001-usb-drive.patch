@@ -27,7 +27,7 @@
  int plat_usb_host_msg(void) { return (int)usb_host_message(); }
  void plat_usb_host_raw(int on) { usb_host_raw((uint32_t)(on != 0)); }
  int plat_usb_host_rx(uint32_t *pkt) { return usb_host_rx(pkt); }
-@@ -620,6 +631,14 @@
+@@ -620,6 +631,15 @@
      midi_usb_lost = 0;
      return 1;
  }
@@ -38,6 +38,7 @@
 +int plat_drive_write(uint32_t sector, const void *buf, uint32_t n) { return usb_drive_write(sector, buf, n); }
 +void plat_drive_info(uint32_t *c) { usb_drive_counts(c); }
 +uint32_t plat_drive_trace(const uint32_t **ev) { return usb_drive_trace(ev); }
++void plat_drive_timing(uint32_t *c) { usb_drive_timing(c); }
 +#endif
  #ifdef APP_USB_HOST_NAME                        /* (built for an app that shows it: another's image stays as it was) */
  #if FELUCCA_USB_HOST
@@ -230,7 +231,7 @@
          return 0;
      }
      if (!strcmp(a, "midi")) {
-@@ -614,10 +688,62 @@
+@@ -614,10 +688,67 @@
          *got = (int)uhs.out;
      else if (!strcmp(what, "usbh_clocks"))     /* F8s out to it */
          *got = (int)uhs.clocks;
@@ -276,6 +277,11 @@
 +{
 +    c[0] = c[1] = c[2] = c[3] = c[4] = c[5] = 0;   /* (no commands here: the file answers at once) */
 +}
++void plat_drive_timing(uint32_t *c)              /* (no packets here: the file answers at once) */
++{
++    c[0] = c[1] = c[2] = c[3] = c[5] = 0;
++    c[4] = 24u;
++}
 +uint32_t plat_drive_trace(const uint32_t **ev)
 +{
 +    static const uint32_t T[] = {                  /* a stick found and started as felucca-bsp traces it: */
@@ -285,7 +291,7 @@
 +        0xE3000108u, 0x06500102u, 0xE4000000u, 0u,   /* its interface and endpoints, SET_CONFIGURATION; the start: */
 +        0xF0000012u, 0x40400100u, 0xF1400100u, 0u,   /* the stick, INQUIRY, TEST UNIT READY, */
 +        0x12000000u, 0x00010024u, 0x00000000u, 0x00010000u,   /* READ CAPACITY, the end */
-+        0x25000000u, 0x00010008u, 0xFF000000u, 0x03EA0000u};
++        0x25000000u, 0x00010008u, 0xFF000000u, 0x00660000u};
 +    *ev = T;
 +    return uhs.drive ? (uint32_t)(sizeof T / sizeof T[0] / 2u) : 0u;
 +}
@@ -293,7 +299,7 @@
  uint32_t plat_midi_ago(int port, int out)
  {
      return port < 0 || port >= NPORTS || !midi_t[port][!!out] ? 0xFFFFFFFFu : plat_ms() - midi_t[port][!!out];
-@@ -2116,6 +2242,9 @@
+@@ -2116,6 +2247,9 @@
  #else
  static void host_sd_lend(void) {}
  #endif
@@ -318,7 +324,7 @@
  void plat_usb_host(int on);
  int plat_usb_host_state(void);
  int plat_usb_host_msg(void);
-@@ -1012,6 +1014,42 @@
+@@ -1012,6 +1014,45 @@
  const plat_disk_t *plat_sd_disk(void);
  int plat_sd_disk_poll(void);
  
@@ -357,6 +363,9 @@
 +uint32_t plat_drive_trace(const uint32_t **ev);   /* the stick's last start, step by step, for a log after
 +                                    * USBH_MSG_DRIVE / _NODRIVE: its events (two words each; felucca-bsp's usb_host.c,
 +                                    * usb_drive_trace, says what they hold), how many; 0 none */
++void plat_drive_timing(uint32_t *c); /* c[6], where the stick's bulk packets' time went since the last call (then
++                                    * cleared): packets; their ticks before each was on its way, waiting for its end,
++                                    * and after; ticks a microsecond; 16 SIE register reads' ticks, timed now */
 +
  /* code loaded at run time (fm1-ripple's currents: plug-ins copied from its disk into the pool and run there): the
   * guard's RAM code window (felucca-bsp fm1_guard.h, normally .ram_text alone) widened from .ram_text up to end, so

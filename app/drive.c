@@ -87,7 +87,8 @@ static void drv_switch(int on)                  /* the row: the port a host for 
 
 static void drv_phase(uint32_t p)               /* the next phase, its counts from zero */
 {
-    uint32_t k;
+    uint32_t k, c[6];
+    plat_drive_timing(c);                       /* (its packets' times from here: the files' own calls left out) */
     drv.phase = (uint8_t)p;
     drv.i = drv.ticks = drv.max = 0;
     for (k = 0; k < DRV_NB; k++)
@@ -146,7 +147,7 @@ static const char *drv_op(uint32_t op)
 }
 static void drv_event(uint32_t w0, uint32_t w1)
 {
-    static const char *const WAY[2] = {"as PHREAK's reader, slowly", "as PHREAK's reader, at once"};
+    static const char *const WAY[2] = {"as PHREAK's reader, at once", "as PHREAK's reader, slowly"};
     static const char *const WHY[5] = {"started", "INQUIRY never answered", "never ready", "READ CAPACITY failed",
                                        "not 512-byte sectors"};
     uint32_t op = w0 >> 24, st = w0 >> 16 & 0xFFu, c = w0 & 0xFFu, ms = w1 >> 16, n = w1 & 0xFFFFu;
@@ -354,6 +355,15 @@ static void drv_end_phase(void)                 /* a phase's line in the log, an
     dbg_log("stick test, %s: %u commands, %u KiB/s, mean %u.%03u ms, longest %u ms | under 1 ms %u, 2 %u, 5 %u, "
             "10 %u, 20 %u, 50 %u, 100 %u, more %u", DP_NAME[drv.phase], drv.i, drv.kbs[drv.phase], mean / 1000u,
             mean % 1000u, drv.max / (1000u * PLAT_TICKS_PER_US), h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+    {                                           /* where a packet's time went (tenths of a microsecond), for stage 2 */
+        uint32_t c[6], d;
+        plat_drive_timing(c);
+        d = (c[4] ? c[4] : 1u) * (c[0] ? c[0] : 1u);
+        dbg_log("stick test, %s: %u packets, each %u.%u us setting up, %u.%u us on the bus, %u.%u us taking it; "
+                "an SIE register read %u.%u us", DP_NAME[drv.phase], c[0], c[1] * 10u / d / 10u, c[1] * 10u / d % 10u,
+                c[2] * 10u / d / 10u, c[2] * 10u / d % 10u, c[3] * 10u / d / 10u, c[3] * 10u / d % 10u,
+                c[5] * 10u / (16u * (c[4] ? c[4] : 1u)) / 10u, c[5] * 10u / (16u * (c[4] ? c[4] : 1u)) % 10u);
+    }
     if (drv.phase == DP_R16K) {                 /* the writes next: the scratch file, made contiguous */
         FRESULT fr = f_open(&drv_f, PLAT_DRIVE_PATH DRV_FILE, FA_CREATE_ALWAYS | FA_WRITE | FA_READ);
         if (fr != FR_OK) {

@@ -187,8 +187,8 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
     no GET MAX LUN, the target endpoint written before each packet, an OUT packet done once TxPktRdy clears, the
     pipes' other registers left alone, and a zero-length status stage on control reads. A start whose transfers
     fail is tried again, with the stick found again:
-    1. slowly: 1 s to settle after SET_CONFIGURATION, and 0.5 s between INQUIRYs;
-    2. at once: 100 ms to settle.
+    1. at once: 100 ms to settle after SET_CONFIGURATION;
+    2. slowly: 1 s to settle, and 0.5 s between INQUIRYs.
 
     A stick that said no (another sector size, never ready) is not tried again. Each probe is traced from the bus
     reset: the device's descriptors, SET_ADDRESS, its interfaces (the first one's class, and a stick's endpoints),
@@ -260,7 +260,11 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
       reset again, frames went out (SOF latched, about one a millisecond), and the stick answered every request the
       first time. The slow way started it 1 s after SET_CONFIGURATION, 1.6 s after the port became a host, and the
       speed test passed as in the eighth (reads 414, 439 and 453 KiB/s, writes 443 and 429 KiB/s, read back right).
-      The babble may be what stops the first reset's frames.
+      The babble may be what stops the first reset's frames. With the cause found, the 100 ms way goes first again
+      (the slow one stays as the second), saving a second at the start.
+    - The tenth, with the 100 ms way first: frames went out after the first reset this time (no babble), the stick
+      started 104 ms after SET_CONFIGURATION, 0.48 s after the port became a host, and the speed test passed as
+      before (reads 414, 442 and 455 KiB/s, writes 440 and 432 KiB/s, read back right).
 - `patches/fm1-base/0001-usb-drive.patch`: `usb_drive = true` in fm1.toml (it needs `usb_host`) turns
   `FELUCCA_USB_HOST_MSC` on and gives the app `plat_drive_*`, as `plat_sd_*`:
   - start (FatFs mounted on the stick, as `PLAT_DRIVE_PATH`), stop, state, what (an error's words), sectors, name,
@@ -336,7 +340,9 @@ port. Each command blocks, with the audio interrupt running:
   little, and the time goes into the packets: about 140 µs for each 64 bytes, where full speed has room for about
   19 a 1 ms frame. The host's own handling of each packet (one at a time, waited on by polling) probably sets the
   pace, not the stick. Merging pages into longer commands would not help much; stage 2's transfer is the place to
-  look.
+  look. To see where a packet's time goes, the probe also logs, for each phase, its packets' mean time setting up
+  (their buffer and the SIE's writes), on the bus (from the packet started until the controller says it is done) and
+  taking it (its count read, released), and what one SIE register read costs (`plat_drive_timing`).
 - No write stalled for long (40 ms at most), but 160 writes is a small sample.
 
 ## 4. The engine (`app/dsp`)
