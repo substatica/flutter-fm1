@@ -180,8 +180,16 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
     and waits for its end, and it handles the timeouts and the recovery as in stage 1. A stick's start tries the
     interrupt (a SOF comes each millisecond). If none comes, the main loop steps the same machine, as stage 1 did, and
     so it does when asked (`plat_drive_irq(0)`), and if the interrupt keeps coming with nothing pending (it then turns
-    itself off). The calls still block: the next step is `start` and `poll` on the same machine, so `tp_stream`
-    never waits (`tp_io_t`, §4).
+    itself off). `usb_drive_read` and `usb_drive_write` still block. **Begun and polled** (`plat_drive_begin`,
+    `plat_drive_poll`, the shape of `tp_io_t`, §4): a transfer is begun and left going, its commands one after
+    another, and each poll looks at it. The interrupt moves its packets between polls; without the interrupt, each
+    poll moves a millisecond or two of them. Only a failure waits, in the poll: the sense, or the reset recovery, and
+    the command goes once more as a blocking call's does. One transfer at a time (`DRIVE_E_BUSY`). A blocking read or
+    write waits for a begun transfer first and keeps its end for the poll. While one runs, the host's task watches
+    the line (CON0, not the SIE) but leaves the hub's port alone, since a request to the hub would take the SIE and
+    FADDR. A stick gone, or the port's mode switched, ends it `DRIVE_E_GONE`. The probe has a phase of it (below).
+    Still to do for streaming: a stick `tp_io_t` in the app, and `stream_pump` not spinning on a transfer that is
+    still going (today `tp_stream` returns 1 then, as the flash build's poll is never 0).
   - Recovery:
     - A data stage the stick stalls has its halt cleared, and then its CSW is read.
     - A transport that fails (a phase error, a CSW of another command, a timeout) gets BOT's reset recovery, and
@@ -291,8 +299,11 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
 - **The probe** (`app/drive.c`), stage 1's test on the device. The settings page's USB PORT row (§6) makes the port a
   host. A stick found is logged (its name and size), mounted, and its `/LOOPS` listed. Then it is timed:
   - raw reads: 256 of 512 B, 128 of 4 KiB and 64 of 16 KiB a command, each kind 4 MiB from the last, so the
-    stick's own cache does not help. The 4 KiB reads go twice: first with their packets moved by the main loop,
-    then by the interrupt, as every other phase is (stage 2);
+    stick's own cache does not help. The 4 KiB reads go three times: first with their packets moved by the main
+    loop, then by the interrupt, as every other phase is (stage 2), and then 256 of them begun and polled
+    (`plat_drive_begin`) from `stream_pump`, as a tape's streamer will: each pass of the main loop and between the
+    screen's strips, the next begun as soon as one ends. That phase also logs how long the main loop spent in its
+    calls, and it checks its last three pages against plain reads of them;
   - writes into a scratch file, `/FLUTTER.TMP` (1 MiB, made contiguous with `f_expand`): 128 of 4 KiB, then 32 of
     16 KiB;
   - the file read back in 16 KiB and checked byte for byte, then deleted.
@@ -306,7 +317,9 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
   read, a phase error, a CSW of another tag, a write held back, a hung stick (refused in both ways), one whose first
   start hangs (started by the second way), one that refuses its configuration descriptor once (asked again, started)
   or always (given up within the root's tries), one that hangs after it started (its failure traced), and pulled
-  out between commands, during one, or from the hub.
+  out between commands, during one, or from the hub. Transfers begun and polled are tested too: by the interrupt and
+  by the main loop, direct and behind the hub (the hub's port not asked while one runs), a second refused, a blocking
+  read waiting for one, a unit attention, a write given up, and the stick pulled out or the mode switched during one.
 
 ### Bandwidth
 
@@ -377,6 +390,7 @@ main loop, to compare):
 | Read 512 B a command (256) | the interrupt | 412 KiB/s | 1.2 ms | 63 µs |
 | Read 4 KiB (128) | the main loop | 428 KiB/s | 9.3 ms | 133 µs |
 | Read 4 KiB (128) | the interrupt | 686 KiB/s | 5.8 ms | 57 µs |
+| Read 4 KiB begun and polled (256; test 14) | the interrupt | 689 KiB/s, the last three pages right | 5.8 ms | 57 µs |
 | Read 16 KiB (64) | the interrupt | 942 KiB/s | 17 ms | 56 µs |
 | Write 4 KiB (128) | the interrupt | 717 KiB/s | 5.6 ms (longest 10) | 60 µs |
 | Write 16 KiB (32) | the interrupt | 726 KiB/s | 22 ms | 60 µs |
@@ -394,6 +408,11 @@ main loop, to compare):
   it (942 KiB/s), as 512 B ones show it (412 KiB/s). Merging adjacent pages into one command, or the interrupt
   starting the next command queued (as the SD read-ahead chains its runs), would take most of it back. Neither is
   needed for the gate.
+- Begun and polled (test 14, 2026-12-11): the same rate as the blocking 4 KiB reads, but the main loop spent 6.8 ms
+  of the phase's 1503 ms in its 2380 calls (under 0.5 %), where a blocking read holds it for the whole command. The
+  gap between commands is still there (5.8 ms a page): a command that ends during a render burst is seen, and the
+  next begun, only after it. The window over the test: processor peak 64 %, render longest 3.8 ms, no late blocks or
+  drops.
 
 ## 4. The engine (`app/dsp`)
 

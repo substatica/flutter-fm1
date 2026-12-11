@@ -27,7 +27,7 @@
  int plat_usb_host_msg(void) { return (int)usb_host_message(); }
  void plat_usb_host_raw(int on) { usb_host_raw((uint32_t)(on != 0)); }
  int plat_usb_host_rx(uint32_t *pkt) { return usb_host_rx(pkt); }
-@@ -620,6 +631,16 @@
+@@ -620,6 +631,21 @@
      midi_usb_lost = 0;
      return 1;
  }
@@ -36,6 +36,11 @@
 +const char *plat_drive_name(void) { return usb_drive_name(); }
 +int plat_drive_read(uint32_t sector, void *buf, uint32_t n) { return usb_drive_read(sector, buf, n); }
 +int plat_drive_write(uint32_t sector, const void *buf, uint32_t n) { return usb_drive_write(sector, buf, n); }
++int plat_drive_begin(int write, uint32_t sector, uint32_t n, void *buf)
++{
++    return usb_drive_begin(write != 0, sector, buf, n);
++}
++int plat_drive_poll(void) { return usb_drive_poll(); }
 +void plat_drive_info(uint32_t *c) { usb_drive_counts(c); }
 +uint32_t plat_drive_trace(const uint32_t **ev) { return usb_drive_trace(ev); }
 +void plat_drive_timing(uint32_t *c) { usb_drive_timing(c); }
@@ -93,7 +98,7 @@
 + * Copyright (C) 2026 Charles Vestal
 + * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": a USB stick on the host's port (usb_drive:
 + * plat_drive_*, an image file; the script's "usbh stick FILE", FM1B_DRIVE_IMAGE; expect drive, drive_reads,
-+ * drive_writes) */
++ * drive_writes); a transfer begun (plat_drive_begin) ending once its modelled time has passed */
  /* fm1-base on the host: the whole app (UI, engine, saved state) against a simulated FM-1 driven by a script.
   * Audio goes to a WAV, the screen to PNGs, the lights to text, MIDI out to a log. The device-only
   * parts (the BSP, USB, update, flash driver) are replaced by plat.h implemented here. (From X0X's x0x_host, by way
@@ -232,7 +237,7 @@
          return 0;
      }
      if (!strcmp(a, "midi")) {
-@@ -614,10 +688,71 @@
+@@ -614,10 +688,119 @@
          *got = (int)uhs.out;
      else if (!strcmp(what, "usbh_clocks"))     /* F8s out to it */
          *got = (int)uhs.clocks;
@@ -256,24 +261,72 @@
 +    return uhs.drive ? uhs_n : 0u;
 +}
 +const char *plat_drive_name(void) { return plat_drive_sectors() ? "HOST STICK" : ""; }
-+static int usbh_stick_io(uint32_t lba, void *buf, uint32_t n, int write)
++static int uhs_cmd_us = -1, uhs_sec_us = -1;
++static int usbh_stick_move(uint32_t lba, void *buf, uint32_t n, int write)   /* the image's sectors: 0, DRIVE_E_IO */
 +{
-+    static int cmd_us = -1, sec_us = -1;
-+    if (!plat_drive_sectors())
-+        return DRIVE_E_NONE;
-+    if (n > uhs_n || lba > uhs_n - n)
-+        return DRIVE_E_RANGE;
-+    if (!n)
-+        return 0;
-+    host_stall(n, &cmd_us, "FM1B_HOST_DRIVE_CMD_US", &sec_us, "FM1B_HOST_DRIVE_SECTOR_US");
 +    fseek(uhs_f, (long)lba * 512, SEEK_SET);
 +    *(write ? &uhs_writes : &uhs_reads) += n;
 +    if (write ? fwrite(buf, 512, n, uhs_f) != n || fflush(uhs_f) : fread(buf, 512, n, uhs_f) != n)
 +        return DRIVE_E_IO;
 +    return 0;
 +}
++/* a transfer begun (plat_drive_begin): its sectors moved once FM1B_HOST_DRIVE_CMD_US (a command of 128 sectors at
++ * most) and FM1B_HOST_DRIVE_SECTOR_US have passed on plat_ms, the main loop not stalled; its first poll always sees it
++ * going. on: 1 under way, 2 its end kept for the poll (r) */
++static struct { int on, write, r, polled; uint32_t lba, n, due; uint8_t *buf; } uhs_ab;
++static void usbh_stick_settle(void)             /* the begun one's end: now (a read or a write waits for it) */
++{
++    if (uhs_ab.on != 1)
++        return;
++    uhs_ab.r = !plat_drive_sectors() ? DRIVE_E_GONE
++               : usbh_stick_move(uhs_ab.lba, uhs_ab.buf, uhs_ab.n, uhs_ab.write) ? DRIVE_E_IO : 1;
++    uhs_ab.on = 2;
++}
++static int usbh_stick_io(uint32_t lba, void *buf, uint32_t n, int write)
++{
++    usbh_stick_settle();
++    if (!plat_drive_sectors())
++        return DRIVE_E_NONE;
++    if (n > uhs_n || lba > uhs_n - n)
++        return DRIVE_E_RANGE;
++    if (!n)
++        return 0;
++    host_stall(n, &uhs_cmd_us, "FM1B_HOST_DRIVE_CMD_US", &uhs_sec_us, "FM1B_HOST_DRIVE_SECTOR_US");
++    return usbh_stick_move(lba, buf, n, write);
++}
 +int plat_drive_read(uint32_t sector, void *buf, uint32_t n) { return usbh_stick_io(sector, buf, n, 0); }
 +int plat_drive_write(uint32_t sector, const void *buf, uint32_t n) { return usbh_stick_io(sector, (void *)buf, n, 1); }
++int plat_drive_begin(int write, uint32_t sector, uint32_t n, void *buf)
++{
++    uint32_t us;
++    if (uhs_ab.on == 1)
++        return DRIVE_E_BUSY;
++    uhs_ab.on = 0;
++    if (!plat_drive_sectors())
++        return DRIVE_E_NONE;
++    if (!n || n > uhs_n || sector > uhs_n - n)
++        return DRIVE_E_RANGE;
++    us = (uint32_t)host_env_n("FM1B_HOST_DRIVE_CMD_US", &uhs_cmd_us) * ((n + 127u) / 128u) +
++         n * (uint32_t)host_env_n("FM1B_HOST_DRIVE_SECTOR_US", &uhs_sec_us);
++    uhs_ab.on = 1;
++    uhs_ab.write = write != 0;
++    uhs_ab.polled = 0;
++    uhs_ab.lba = sector;
++    uhs_ab.n = n;
++    uhs_ab.buf = (uint8_t *)buf;
++    uhs_ab.due = plat_ms() + (us + 999u) / 1000u;
++    return 0;
++}
++int plat_drive_poll(void)
++{
++    if (uhs_ab.on == 1 && plat_drive_sectors() && (!uhs_ab.polled++ || (int32_t)(plat_ms() - uhs_ab.due) < 0))
++        return 0;
++    usbh_stick_settle();
++    if (uhs_ab.on != 2)
++        return DRIVE_E_NONE;
++    uhs_ab.on = 0;
++    return uhs_ab.r;
++}
 +void plat_drive_info(uint32_t *c)
 +{
 +    c[0] = c[1] = c[2] = c[3] = c[4] = c[5] = 0;   /* (no commands here: the file answers at once) */
@@ -304,7 +357,7 @@
  uint32_t plat_midi_ago(int port, int out)
  {
      return port < 0 || port >= NPORTS || !midi_t[port][!!out] ? 0xFFFFFFFFu : plat_ms() - midi_t[port][!!out];
-@@ -2116,6 +2251,9 @@
+@@ -2116,6 +2299,9 @@
  #else
  static void host_sd_lend(void) {}
  #endif
@@ -329,7 +382,7 @@
  void plat_usb_host(int on);
  int plat_usb_host_state(void);
  int plat_usb_host_msg(void);
-@@ -1012,6 +1014,51 @@
+@@ -1012,6 +1014,61 @@
  const plat_disk_t *plat_sd_disk(void);
  int plat_sd_disk_poll(void);
  
@@ -348,7 +401,8 @@
 +       DRIVE_E_RANGE = -2,                             /* sectors past its end */
 +       DRIVE_E_IO = -3,                                /* it refused, twice */
 +       DRIVE_E_GONE = -4,                              /* it stopped answering: pulled out */
-+       DRIVE_E_NOFS = -5 };                            /* ready, but no FAT file system: sectors only */
++       DRIVE_E_NOFS = -5,                              /* ready, but no FAT file system: sectors only */
++       DRIVE_E_BUSY = -6 };                            /* a transfer begun (plat_drive_begin) is under way */
 +#if defined FM1B_SD && FM1B_SD
 +#define PLAT_DRIVE_PATH "1:"
 +#else
@@ -363,6 +417,15 @@
 +const char *plat_drive_name(void); /* its vendor and product as it gives them ("SanDisk Cruzer Blade"); "": none ready */
 +int plat_drive_read(uint32_t sector, void *buf, uint32_t n);         /* n sectors into buf (RAM): 0 or DRIVE_E_* */
 +int plat_drive_write(uint32_t sector, const void *buf, uint32_t n);  /* n sectors from buf: 0 or DRIVE_E_* */
++/* n sectors begun, read into buf (write 0) or written from it, and left going, for a caller that must not wait (a
++ * tape's streamer): 0, or DRIVE_E_* (DRIVE_E_BUSY: one under way; DRIVE_E_RANGE: none, or past the end). buf is the
++ * stick's until plat_drive_poll says it ended. Its packets go on between polls (USB0's interrupt; without it, each poll
++ * moves a millisecond's or two); only a failure's recovery (the sense, the bulk-only reset) is waited for, in the
++ * poll. A read or a write meanwhile waits for it first, its end kept for the poll. Main loop */
++int plat_drive_begin(int write, uint32_t sector, uint32_t n, void *buf);
++int plat_drive_poll(void);         /* the transfer begun last: 0 still going, 1 done, or DRIVE_E_* (DRIVE_E_NONE: none
++                                    * begun, or its end already polled; DRIVE_E_GONE: the stick went, or the port's mode
++                                    * switched). Main loop */
 +void plat_drive_info(uint32_t *c); /* c[6], the stick's since it was found: commands, commands retried, bulk-only
 +                                    * resets, stalls, packets timed out; the last sense (key << 16 | ASC << 8 | ASCQ) */
 +uint32_t plat_drive_trace(const uint32_t **ev);   /* the stick's last start, step by step, for a log after
@@ -499,7 +562,7 @@
          return RES_OK;
      case GET_SECTOR_SIZE:
          *(WORD *)buf = 512;
-@@ -48,6 +95,53 @@
+@@ -48,6 +95,54 @@
      return RES_PARERR;
  }
  
@@ -544,6 +607,7 @@
 +    case DRIVE_E_IO: return "stick refused";
 +    case DRIVE_E_GONE: return "stick gone";
 +    case DRIVE_E_NOFS: return "no FAT file system";
++    case DRIVE_E_BUSY: return "stick busy";
 +    }
 +    return "error";
 +}
@@ -553,7 +617,7 @@
  int plat_sd_start(void)
  {
      int rc;
-@@ -91,8 +185,9 @@
+@@ -91,8 +186,9 @@
      }
      return "error";
  }

@@ -276,11 +276,13 @@ static struct {
     uint32_t gap_max;                           /* the longest gap this period, ticks */
 } pump;
 
+static void drv_pump(void);                     /* (drive.c: the stick probe's reads begun, polled here) */
 static void stream_pump(void)
 {
     uint32_t t0 = plat_ticks24(), n = 0;
     if (!ready)
         return;
+    drv_pump();
     if (pump.last && t0 - pump.last > pump.gap_max)
         pump.gap_max = t0 - pump.last;
     while (tp_stream(&eng, &fl_io) && ++n < 64u)

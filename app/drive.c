@@ -3,17 +3,20 @@
 /* The stick's probe (docs/DESIGN.md §3, M1's first stage). The settings page's USB PORT row makes the port a host
  * (STICK) or a device again (COMPUTER). It is never saved: every start is a device, so the FM-1 can always be updated.
  * A stick found is named, sized and mounted, its /LOOPS listed, and its speed measured:
- *   - raw reads of 512 B, 4 KiB (a page) and 16 KiB a command, from four places 4 MiB apart. The 4 KiB reads go
- *     twice: first with their packets moved by the main loop (as felucca-bsp's first stage did), then, as in every
- *     other phase, by USB0's interrupt (its second stage), to compare;
+ *   - raw reads of 512 B, 4 KiB (a page) and 16 KiB a command, from five places 4 MiB apart. The 4 KiB reads go
+ *     three times: first with their packets moved by the main loop (as felucca-bsp's first stage did), then, as in
+ *     every other phase, by USB0's interrupt (its second stage), to compare; and then begun and left going
+ *     (plat_drive_begin), polled from the streamer's pump (stream_pump: each pass of the main loop and between the
+ *     screen's strips) as a tape's streamer will, the next begun as soon as one ends. That phase logs too how long the
+ *     main loop spent in its calls, and checks its last three pages against plain reads of them;
  *   - 4 KiB and then 16 KiB writes into a scratch file, /FLUTTER.TMP (1 MiB, made contiguous first);
  *   - that file read back in 16 KiB and checked byte for byte, then deleted.
  * A stick's start is logged step by step (plat_drive_trace), and one that will not start is tried again, slowly
  * (felucca-bsp's second way: a NODRIVE, "another way next"), so a stick that fails says where.
  * Nothing else on the stick is written: the masters in /LOOPS are only listed. Each command is timed, and each phase
  * logs its rate, its mean and longest command, and how long the commands took (a histogram). A command blocks until
- * the stick answers (felucca-bsp's first stage), so a pass of the main loop runs commands for DRV_SLICE_MS and leaves
- * the rest to the screen and the streamer. While the port is a host there is no serial log: its lines wait in the ring,
+ * the stick answers (but the begun ones), so a pass of the main loop runs commands for DRV_SLICE_MS and leaves the
+ * rest to the screen and the streamer. While the port is a host there is no serial log: its lines wait in the ring,
  * which tools/flutter_log.py prints once the port is a device again and the computer opens it.
  * Main loop only. Part of the unity build: app.c includes it, after the UI's state. */
 #include "fatfs/ff.h"
@@ -25,11 +28,13 @@
 #define DRV_NB 8u                               /* the histogram's buckets: under 1, 2, 5, 10, 20, 50, 100 ms, more */
 static uint8_t drv_buf[DRV_BUF] __attribute__((aligned(4))) PLAT_POOL;
 
-enum { DP_IDLE, DP_LIST, DP_R512, DP_R4KM, DP_R4K, DP_R16K, DP_W4K, DP_W16K, DP_BACK, DP_DONE };
+enum { DP_IDLE, DP_LIST, DP_R512, DP_R4KM, DP_R4K, DP_S4K, DP_R16K, DP_W4K, DP_W16K, DP_BACK, DP_DONE };
 static const char *const DP_NAME[DP_DONE] = {"", "list", "read 512 B", "read 4 KiB (main loop)", "read 4 KiB",
-                                             "read 16 KiB", "write 4 KiB", "write 16 KiB", "read back 16 KiB"};
-static const uint32_t DP_SIZE[DP_DONE] = {0, 0, 512u, 4096u, 4096u, 16384u, 4096u, 16384u, 16384u};
-static const uint32_t DP_COUNT[DP_DONE] = {0, 0, 256u, 128u, 128u, 64u, 128u, 32u, 64u};   /* (the file: 512 + 512 KiB) */
+                                             "read 4 KiB (begun, polled)", "read 16 KiB", "write 4 KiB", "write 16 KiB",
+                                             "read back 16 KiB"};
+static const uint32_t DP_SIZE[DP_DONE] = {0, 0, 512u, 4096u, 4096u, 4096u, 16384u, 4096u, 16384u, 16384u};
+static const uint32_t DP_COUNT[DP_DONE] = {0, 0, 256u, 128u, 128u, 256u, 64u, 128u, 32u, 64u};   /* (the file: 512 +
+                                                                                               * 512 KiB) */
 static const uint8_t DRV_MS[DRV_NB - 1u] = {1, 2, 5, 10, 20, 50, 100};
 
 static struct {
@@ -42,6 +47,8 @@ static struct {
     uint32_t kbs[DP_DONE];                      /* each phase's KiB/s */
     uint32_t bad;                               /* read back: the first byte wrong, + 1 (0: none) */
     uint32_t ft;                                /* a started stick's failure: its trace's events logged so far */
+    uint8_t begun, sbad;                        /* DP_S4K: a read begun, not yet ended; a page read wrong */
+    uint32_t t_begun, in_calls, polls, t_phase; /* ticks: when it was begun, the phase's in its calls; its polls; ms */
 } drv;
 static FIL drv_f;
 
@@ -66,8 +73,17 @@ static void drv_close(int remove)               /* the scratch file closed, and 
     }
 }
 
+static void drv_settle(void)                    /* a read begun: waited for (drv_buf is its until it ends) */
+{
+    if (drv.begun)
+        while (plat_drive_poll() == 0)
+            ;
+    drv.begun = 0;
+}
+
 static void drv_stop(void)                      /* the test stopped, the stick unmounted */
 {
+    drv_settle();
     plat_drive_irq(1);
     drv_close(1);
     if (drv.mounted)
@@ -94,7 +110,8 @@ static void drv_phase(uint32_t p)               /* the next phase, its counts fr
     plat_drive_irq(p != DP_R4KM);               /* (the packets moved by the main loop in that phase alone, to compare) */
     plat_drive_timing(c);                       /* (its packets' times from here: the files' own calls left out) */
     drv.phase = (uint8_t)p;
-    drv.i = drv.ticks = drv.max = 0;
+    drv.i = drv.ticks = drv.max = drv.in_calls = drv.polls = 0;
+    drv.t_phase = plat_ms();
     for (k = 0; k < DRV_NB; k++)
         drv.hist[k] = 0;
     if (p >= DP_R512 && p <= DP_R16K) {         /* raw reads: their own place on the stick (the start, if it is small) */
@@ -108,6 +125,7 @@ static void drv_ft_log(void);
 
 static void drv_fail(const char *what)
 {
+    drv_settle();
     dbg_log("stick test, %s: failed after %u commands (%s); stopped", DP_NAME[drv.phase], drv.i, what);
     plat_drive_irq(1);
     drv_ft_log();
@@ -299,6 +317,7 @@ static void drv_found(void)                     /* USBH_MSG_DRIVE: named, sized,
     int rc;
     drv_trace();
     drv.ft = 0;
+    drv.bad = drv.sbad = 0;
     drv_stop();
     drv.sectors = plat_drive_sectors();
     dbg_log("stick: \"%s\", %u MiB (%u sectors), %s GB", plat_drive_name(), drv.sectors >> 11, drv.sectors,
@@ -322,14 +341,14 @@ static void drv_done(void)                      /* the test's end: the file gone
     uint32_t n = 0, r = drv.kbs[DP_R16K], w = drv.kbs[DP_W16K];
     drv_close(1);
     drv.phase = DP_DONE;
-    dbg_log("stick test done: read %u KiB/s, write %u KiB/s (16 KiB a command), the file read back %s", r, w,
-            drv.bad ? "WRONG" : "right");
+    dbg_log("stick test done: read %u KiB/s, write %u KiB/s (16 KiB a command), 4 KiB pages begun and polled %u KiB/s "
+            "(%s), the file read back %s", r, w, drv.kbs[DP_S4K], drv.sbad ? "WRONG" : "right", drv.bad ? "WRONG" : "right");
     drv_ft_log();                               /* (a failure recovered from on the way) */
     {
-        const char *p = drv.bad ? "READ BACK WRONG" : "R ";
+        const char *p = drv.sbad ? "PAGES WRONG" : drv.bad ? "READ BACK WRONG" : "R ";
         while (*p && n < 16u)
             t[n++] = *p++;
-        if (!drv.bad) {                         /* "R 612 W 405 KB/S" */
+        if (!drv.bad && !drv.sbad) {            /* "R 612 W 405 KB/S" */
             char b[12];
             uint32_t k, v;
             for (k = 0; k < 2u; k++) {
@@ -366,6 +385,12 @@ static void drv_end_phase(void)                 /* a phase's line in the log, an
     dbg_log("stick test, %s: %u commands, %u KiB/s, mean %u.%03u ms, longest %u ms | under 1 ms %u, 2 %u, 5 %u, "
             "10 %u, 20 %u, 50 %u, 100 %u, more %u", DP_NAME[drv.phase], drv.i, drv.kbs[drv.phase], mean / 1000u,
             mean % 1000u, drv.max / (1000u * PLAT_TICKS_PER_US), h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+    if (drv.phase == DP_S4K) {                  /* the main loop's share: its calls, of the phase's time */
+        uint32_t ms = plat_ms() - drv.t_phase, c = drv.in_calls / PLAT_TICKS_PER_US;
+        dbg_log("stick test, %s: the main loop spent %u.%03u ms in %u calls (%u polls) of %u ms, %u%%",
+                DP_NAME[drv.phase], c / 1000u, c % 1000u, drv.polls + drv.i, drv.polls, ms,
+                c / 10u / (ms ? ms : 1u));
+    }
     {                                           /* where a packet's time went (tenths of a microsecond), for stage 2 */
         static const char *const WHO[3] = {"the main loop", "the interrupt", "the main loop (no interrupt)"};
         uint32_t c[16], d;
@@ -400,6 +425,69 @@ static void drv_end_phase(void)                 /* a phase's line in the log, an
         return;
     }
     drv_phase(drv.phase + 1u);
+}
+
+/* DP_S4K: a look at the read begun (from stream_pump, as a tape's streamer will): ended, it is timed and the next is
+ * begun. The pages go round three slots of drv_buf; the last three are checked against plain reads into the fourth */
+static void drv_pump(void)
+{
+    uint32_t t, k, b, ms, slot;
+    int r;
+    if (drv.phase != DP_S4K)
+        return;
+    t = plat_ticks24();
+    if (drv.begun) {
+        r = plat_drive_poll();
+        drv.polls++;
+        drv.in_calls += plat_ticks24() - t;
+        if (!r)
+            return;
+        drv.begun = 0;
+        if (r < 0) {
+            drv_fail(plat_drive_what(r));
+            return;
+        }
+        k = plat_ticks24() - drv.t_begun;
+        drv.ticks += k;
+        if (k > drv.max)
+            drv.max = k;
+        ms = k / (1000u * PLAT_TICKS_PER_US);
+        for (b = 0; b < DRV_NB - 1u && ms >= DRV_MS[b]; b++)
+            ;
+        drv.hist[b]++;
+        drv.lba += 8u;
+        if (++drv.i >= DP_COUNT[DP_S4K]) {
+            for (k = 0; k < 3u; k++) {          /* the last three pages, read again plainly: the same? */
+                uint32_t i = drv.i - 3u + k, at = drv.lba - 8u * (3u - k), j;
+                const uint8_t *a = drv_buf + (i % 3u) * 4096u, *p = drv_buf + 3u * 4096u;
+                if ((r = plat_drive_read(at, drv_buf + 3u * 4096u, 8)) != 0) {
+                    drv_fail(plat_drive_what(r));
+                    return;
+                }
+                for (j = 0; j < 4096u && a[j] == p[j]; j++)
+                    ;
+                if (j < 4096u) {
+                    dbg_log("stick test, %s: page %u WRONG at byte %u: %x, a plain read %x", DP_NAME[DP_S4K], i, j,
+                            a[j], p[j]);
+                    drv.sbad = 1;
+                }
+            }
+            dbg_log("stick test, %s: the last three pages %s", DP_NAME[DP_S4K], drv.sbad ? "WRONG" :
+                    "as plain reads have them");
+            drv_end_phase();
+            return;
+        }
+        t = plat_ticks24();
+    }
+    slot = drv.i % 3u;
+    drv.t_begun = t;
+    r = plat_drive_begin(0, drv.lba, 8, drv_buf + slot * 4096u);
+    drv.in_calls += plat_ticks24() - t;
+    if (r) {
+        drv_fail(plat_drive_what(r));
+        return;
+    }
+    drv.begun = 1;
 }
 
 /* one command of the phase, timed: 1 more to come in this phase, 0 the phase (or the test) ended */
@@ -498,8 +586,8 @@ static void drv_tick(void)
         drv_phase(DP_R512);
         return;
     }
-    if (drv.phase < DP_R512 || drv.phase >= DP_DONE)
-        return;
+    if (drv.phase < DP_R512 || drv.phase >= DP_DONE || drv.phase == DP_S4K)
+        return;                                 /* (DP_S4K's reads: drv_pump's) */
     while (drv_cmd() && plat_ms() - t0 < DRV_SLICE_MS)
         ;
 }
