@@ -1,0 +1,1852 @@
+--- a/chip/usb.c
++++ b/chip/usb.c
+@@ -2,7 +2,9 @@
+  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+  * Copyright (C) 2026 Kerem Kilic (Ellic Studio) — USB host integration
+  * MIDI clock and transport sync: keremimo (Felucca 019e2ad), under MPL-2.0 by agreement: https://github.com/hugelton/felucca-bsp/pull/3
+- * Copyright (C) 2026 Julius Vitkauskas — disk mode at the host's pace (usb_msc_pump, the INDEX cache) */
++ * Copyright (C) 2026 Julius Vitkauskas — disk mode at the host's pace (usb_msc_pump, the INDEX cache)
++ * Changes for flutter (GPL-3.0-only firmware; these changes MPL-2.0, as the file), marked "(flutter)":
++ *   FELUCCA_USB_HOST_MSC's default (the host's USB mass storage, usb_host.c) */
+ /* USB full-speed device on USB0: a
+  * class-compliant USB-MIDI interface. All SIE traffic happens in one place,
+  * usb_poll(), called from the TIMER5 ISR at 2 kHz, so INDEX is never shared
+@@ -81,6 +83,11 @@
+ #ifndef FELUCCA_USB_HOST_NAME
+ #define FELUCCA_USB_HOST_NAME 0
+ #endif
++/* (flutter) FELUCCA_USB_HOST_MSC=1 (with the host): a USB stick, read and written from the main loop (usb_host.c,
++ * usb_drive_read / usb_drive_write). Off by default: the host's code stays as it was */
++#ifndef FELUCCA_USB_HOST_MSC
++#define FELUCCA_USB_HOST_MSC 0
++#endif
+ #ifndef FELUCCA_CDC
+ #define FELUCCA_CDC 0
+ #endif
+--- a/chip/usb_host.c
++++ b/chip/usb_host.c
+@@ -1,7 +1,13 @@
+ /* SPDX-License-Identifier: MPL-2.0
+  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+  * Copyright (C) 2026 Adrien Tibi (Recursive Field Instruments)
+- * Ported from Melodee; source revisions and MPL permission: see NOTICE. */
++ * Ported from Melodee; source revisions and MPL permission: see NOTICE.
++ * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": FELUCCA_USB_HOST_MSC, a USB stick (the section
++ * "the stick" below; uh_probe, uh_hub_probe, uh_found and usb_host_task take it), UH_MSG_DRIVE / UH_MSG_NODRIVE; the
++ * stick's start tried in up to two ways (ud_way: uh_ctl's status stage in both); the probe and the start traced
++ * (uh_probe, uh_connect and the hub's poll begin it), and a started stick's first failure, with the bus's events
++ * (INTRUSB, latched: INTRUSBE) and its frames; a root device that answered and then failed a request reset and asked
++ * again, and none asked before the controller has it and its frames go out (uh_connect) */
+ /* USB MIDI host on USB0 (FELUCCA_USB_HOST), included by usb.c after the SIE helpers and ep1_take.
+  *
+  * The port is either the computer-facing device (usb.c) or, when usb_host_switch(1) is called, the host of a class
+@@ -27,7 +33,8 @@
+ #include "usb_host_desc.h"
+ 
+ enum { S_DEVCTL = 15, S_TXTYPE = 24, S_TXINTERVAL = 25, S_RXTYPE = 26, S_RXINTERVAL = 27 };
+-enum { UH_MSG_NONE, UH_MSG_ON, UH_MSG_OFF, UH_MSG_MIDI, UH_MSG_NOMIDI, UH_MSG_LOW, UH_MSG_LOST };
++enum { UH_MSG_NONE, UH_MSG_ON, UH_MSG_OFF, UH_MSG_MIDI, UH_MSG_NOMIDI, UH_MSG_LOW, UH_MSG_LOST,
++       UH_MSG_DRIVE, UH_MSG_NODRIVE };                  /* (flutter) a stick ready; a stick that would not start */
+ #define UH_FIRST_ADDR 1u
+ #define UH_MAX_ERRORS 16u
+ #define UH_ROOT_TRIES 5u                                /* resets of a device that does not answer at all (uh_connect) */
+@@ -44,6 +51,9 @@
+     uint8_t in_ep, out_mps, tx_count, tx_errors, line_idle;
+     uint8_t msg;                                        /* one UH_MSG_* for the application */
+     uint8_t answered;                                   /* the device on the root port answered its first request (uh_connect) */
++#if FELUCCA_USB_HOST_MSC
++    uint8_t ctlfail;                                    /* (flutter) and then a request failed: asked again (uh_connect) */
++#endif
+     volatile uint8_t errors;
+     uint32_t t_ms, retry_ms;
+     uint32_t tx_ms, hub_poll_ms;
+@@ -99,6 +109,28 @@
+ static const char *usb_host_name(void) { return uh.run ? uh_name : ""; }
+ #endif
+ 
++#if FELUCCA_USB_HOST_MSC
++/* (flutter) the ways a stick's start is tried (ud_start), the next only after the transport failed in the last, the
++ * stick found again for each. Both as PHREAK's reader (SOURCES.md #7) has its transfers: no GET MAX LUN, a settle after
++ * SET_CONFIGURATION, the target written before each packet, an OUT packet sent once TxPktRdy clears, the pipes'
++ * other registers left as they are, and a control read's status stage zero bytes long (uh_ctl). First slowly (a
++ * second's settle, half a second between INQUIRYs), then at once (100 ms). Without UD_V_NOLUN and UD_V_PLAIN, as
++ * first designed: on the FM-1 (2026-12-11, a "General UDisk") its INQUIRY's CBW was taken but its data never came,
++ * where these ways started the same stick. Which of the differences it needed is not known, so no way goes without
++ * them; the flags stay, for a way that finds out. In each device test so far the stick's first start failed and the
++ * next, seconds later, worked (once at once, once slowly): so the slow way goes first */
++enum { UD_V_NOLUN = 1, UD_V_PLAIN = 2, UD_V_SLOW = 4 };
++static const uint8_t UD_WAYS[2] = {UD_V_NOLUN | UD_V_PLAIN | UD_V_SLOW, UD_V_NOLUN | UD_V_PLAIN};
++static uint8_t ud_way;
++#define UD_V(f) (UD_WAYS[ud_way] & (f))
++/* (flutter) a root device's request failed after it answered: traced, and it is asked again (uh_connect). 0 */
++#define UH_CTLFAIL(depth) ((depth) ? 0 : (uh.ctlfail = 1, ud_bus(1), 0))
++#define UH_AGAIN() (uh.ctlfail)
++#else
++#define UH_CTLFAIL(depth) 0
++#define UH_AGAIN() 0
++#endif
++
+ /* ------------------------------------------------ main loop: control --- */
+ static void uh_wait(uint32_t ms)                        /* main loop only */
+ {
+@@ -170,6 +202,10 @@
+         }
+         if (got > len)
+             got = len;
++#if FELUCCA_USB_HOST_MSC
++        if (UD_V(UD_V_PLAIN))
++            fm1_usb_ep0_send(ep0buf, 0);                /* (flutter) the status OUT's count 0, not the SETUP's 8 */
++#endif
+         sie_wr(S_CSR0, 0x42u);                          /* status: StatusPkt | TxPktRdy (zero-length OUT) */
+         r = uh_csr0(0, 0x02u);
+     } else {
+@@ -209,42 +245,611 @@
+ }
+ #endif
+ 
++#if FELUCCA_USB_HOST_MSC
++/* ------------------------------------------- (flutter) the stick --- */
++/* A USB mass-storage device (a stick, a card reader) on the root port or behind the hub: SCSI over bulk-only transport
++ * (BOT 1.0), LUN 0, 512-byte blocks. The main loop owns the SIE for it, as enumeration does: uh.run stays 0, so
++ * TIMER5 never touches it. Each call blocks until its command is done, the interrupts (the audio) running on meanwhile;
++ * a packet the stick holds back (a write it is busy with) waits up to UD_DATA_MS.
++ *   usb_host_drive()          1 while a stick is ready (UH_MSG_DRIVE said so)
++ *   usb_drive_sectors()       its 512-byte sectors; usb_drive_name() its INQUIRY vendor and product
++ *   usb_drive_read(lba, buf, n), usb_drive_write(lba, buf, n)   n sectors: 0, or UD_E_*
++ *   usb_drive_counts(c)       c[6]: commands, retries, reset recoveries, stalls, timeouts, the last sense
++ * Host EP1 is the stick's bulk OUT and host EP2 its bulk IN, as PHREAK's reader has them (after the AC79 SDK); a packet's
++ * DMA goes straight to or from the caller's buffer, through a bounce buffer only when it is short, unaligned or the
++ * buffer's last. A command whose transport fails gets BOT's reset recovery and goes once more; a stick that no longer
++ * answers it, or the line gone quiet, is gone: usb_host_task looks for a device again (UH_MSG_LOST).
++ * Written on this file's own host; BOT's stages and recovery as in TinyUSB's msc_host.c (MIT), the start-up's order
++ * (GET MAX LUN, INQUIRY, TEST UNIT READY, READ CAPACITY) as the AC79 SDK's usb_storage.c (Apache-2.0); neither copied. */
++#define UD_CBW_MS 500u                                  /* a CBW's packet: a stick takes it at once */
++#define UD_DATA_MS 3000u                                /* a data or CSW packet: a stick may hold a write back a second */
++#define UD_MAX_N 128u                                   /* sectors a READ(10) / WRITE(10) (64 KiB) */
++enum { UD_STALL = -2, UD_ERR = -3, UD_TIMEOUT = -4 };   /* a packet's (and ud_cmd's: < 0) */
++enum { UD_E_STATE = -1, UD_E_RANGE = -2, UD_E_IO = -3, UD_E_GONE = -4 };   /* usb_drive_read / _write: no stick
++                                                        * ready; past its end; it refused (twice); it is gone */
++typedef struct {
++    uint8_t on;                                         /* 1 configured (its pipes ours), 2 started: commands go */
++    uint8_t gone;                                       /* stopped answering: usb_host_task starts over */
++    uint8_t iface, in_ep, out_ep, in_mps, out_mps, mps0, port;   /* port: its hub port, 0 on the root */
++    uint8_t cfg, lcsr, retry;                           /* lcsr: the last packet's CSR; retry: its start's transport failed */
++    uint8_t sense[3];                                   /* the last REQUEST SENSE: key, ASC, ASCQ */
++    uint32_t tag, sectors, residue;                     /* residue: the last CSW's */
++    uint32_t cmds, retries, resets, stalls, timeouts;
++    uint32_t hub_ms, on_ms;                             /* on_ms: when it started */
++    char name[26];
++} ud_t;
++static ud_t ud;
++static uint8_t ud_cbw[32] __attribute__((aligned(4)));
++static uint8_t ud_bounce[64 + 4] __attribute__((aligned(4)));
++
++/* The probe's and the start's trace, for a stick that will not start (usb_drive_trace, after any UH_MSG_ of a device
++ * found: from the bus reset to the end of the start). An event is two words: op << 24 | stage << 16 | r << 8 | csr,
++ * and ms << 16 | n (each kept to 16 bits). r is a count, or < 0 the request's error (uh_ctl's). The probe's:
++ *   0xE0 GET_DESCRIPTOR(device, 8)   stage the depth (1: a hub's port), csr the class, ms EP0's size
++ *   0xE1 SET_ADDRESS                 stage the address
++ *   0xE2 GET_DESCRIPTOR(config)      stage 0 its first 9 bytes, 1 all of it; n its bytes
++ *   0xE3 its interfaces              stage 1 MIDI, 2 a stick, 0 neither; r how many; csr, ms the first's class and
++ *                                    ms subclass << 8 | protocol; n the stick's endpoints, IN << 8 | OUT (0: not found)
++ *   0xE4 SET_CONFIGURATION           (a stick's)
++ * The start's:
++ *   a command's opcode   stage 0 its CSW had (r its status); 1 its CBW, 2 its data, 3 its CSW not had (r the packet's
++ *                        UD_*, or the CSW's bytes); 4 a wrong CSW (r -5 its signature, -6 its tag, else its status).
++ *                        csr: the last packet's CSR; ms: the command's; n: its data's bytes, or the wrong tag
++ *   0xF0 the start       stage the way (ud_way), r the interface, csr in_ep << 4 | out_ep, ms in_mps << 8 | out_mps,
++ *                        n the address << 8 | the hub's port
++ *   0xF1 the device      stage EP0's size, r the configuration
++ *   0xFE GET MAX LUN     r its result, csr the LUN byte
++ *   0xFD reset recovery  stage 0 done, or what was refused (1 the reset, 2 IN's halt cleared, 3 OUT's), r its result
++ *   0xFC, 0xFB           the first packet timed out: 0xFC stage the host endpoint, r CSR1, csr CSR2, ms TYPE << 8 |
++ *                        INTERVAL, n FADDR << 8 | DEVCTL; 0xFB stage MAXP, r RXCOUNT1, csr POWER, ms and n CON0
++ *   0xFF the end         stage UD_WHY_* (| 0x80: another way next), r the last result, csr the sense key, ms the
++ *                        start's, n ASC << 8 | ASCQ (UD_WHY_SIZE: the block's size)
++ * A started stick's first failure, the trace begun again (from the first packet timed out, or a command's transport
++ * failed; at most UD_FT events), the start's having been said (UH_MSG_DRIVE):
++ *   0xF9 a failure       ms the seconds since the start, n the failing command's number (ud.cmds)
++ *   then the registers (0xFC, 0xFB), the command, the recovery, the commands after it, and
++ *   0xFA gone            stage why (0 reset recovery refused, 1 the line quiet, 2 the hub's port), r DEVCTL, csr FADDR,
++ *                        ms the seconds since the start, n the line's state
++ * And in either, the bus (ud_bus):
++ *   0xF8 the bus         stage where (0 after the first root reset, 1 a failure, 2 the start's end, 3 gone); r the bus's
++ *                        events since the last (INTRUSB: suspend 01, resume 02, babble 04, SOF 08, connect 10,
++ *                        disconnect 20, session request 40, VBUS error 80), csr the frames sent in 3 ms (3: SOFs go
++ *                        out), ms the line's state, n the frame number */
++#define UD_TR 48u
++#define UD_FT 12u
++enum { UD_WHY_OK, UD_WHY_INQ, UD_WHY_TUR, UD_WHY_CAP, UD_WHY_SIZE };
++#ifndef UD_CON0
++#define UD_CON0() FM1_USB_CON0                          /* (the tests' model has none) */
++#endif
++static uint32_t ud_tr[2u * UD_TR], ud_trn;
++static uint8_t ud_snapped, ud_tron;                     /* ud_tron: 1 a probe or a start under way, traced; 2 a
++                                                         * stick started (its first failure to come), 3 that failure */
++static void ud_trace_begin(void)                        /* a probe begins: its trace from nothing */
++{
++    ud_trn = 0;
++    ud_snapped = 0;
++    ud_tron = 1;
++}
++static void ud_ev(uint32_t op, uint32_t stage, int r, uint32_t csr, uint32_t ms, uint32_t n)
++{
++    if (!(ud_tron & 1u) || ud_trn >= (ud_tron == 3u ? UD_FT : UD_TR) - (op == 0xFFu || op == 0xFAu ? 0u : 1u))
++        return;                                         /* (while it starts, or fails; the last kept for the end) */
++    ud_tr[2u * ud_trn] = op << 24 | (stage & 0xFFu) << 16 | ((uint32_t)r & 0xFFu) << 8 | (csr & 0xFFu);
++    ud_tr[2u * ud_trn + 1u] = (ms < 0xFFFFu ? ms : 0xFFFFu) << 16 | (n < 0xFFFFu ? n : 0xFFFFu);
++    ud_trn++;
++}
++static uint32_t usb_drive_trace(const uint32_t **ev)    /* the last start's events (two words each) */
++{
++    *ev = ud_tr;
++    return ud_trn;
++}
++static uint8_t ud_iu;                                   /* INTRUSB's events since the last 0xF8 (reading it clears it) */
++static uint32_t ud_bus(uint32_t where)                  /* 0xF8: the bus's events, and the frames sent in 3 ms */
++{
++    uint32_t f0, f1;
++    ud_iu |= (uint8_t)sie_rd(S_INTRUSB);
++    f0 = sie_rd(S_FRAME1) | (sie_rd(S_FRAME2) & 7u) << 8;
++    uh_wait(3);
++    ud_iu |= (uint8_t)sie_rd(S_INTRUSB);
++    f1 = sie_rd(S_FRAME1) | (sie_rd(S_FRAME2) & 7u) << 8;
++    ud_ev(0xF8, where, (int)ud_iu, (f1 - f0) & 0x7FFu, fm1_usb_line(), f1);
++    ud_iu = 0;
++    return (f1 - f0) & 0x7FFu;
++}
++static void ud_fail(void)                               /* a started stick's first failure: the trace from here */
++{
++    if (ud_tron != 2u)
++        return;
++    ud_trn = 0;
++    ud_snapped = 0;
++    ud_tron = 3;
++    ud_ev(0xF9, 0, 0, 0, (fm1_ms - ud.on_ms) / 1000u, ud.cmds);
++}
++static void ud_snap(uint32_t ep)                        /* the first packet timed out: its pipe's registers traced */
++{
++    uint32_t c0 = UD_CON0();
++    ud_fail();
++    if (ud_snapped)
++        return;
++    ud_snapped = 1;
++    if (ep == 1u)
++        ud_ev(0xFC, 1, (int)sie_rd(S_TXCSR1), sie_rd(S_TXCSR2), sie_rd(S_TXTYPE) << 8 | sie_rd(S_TXINTERVAL),
++              sie_rd(S_FADDR) << 8 | sie_rd(S_DEVCTL));
++    else
++        ud_ev(0xFC, 2, (int)sie_rd(S_RXCSR1), sie_rd(S_RXCSR2), sie_rd(S_RXTYPE) << 8 | sie_rd(S_RXINTERVAL),
++              sie_rd(S_FADDR) << 8 | sie_rd(S_DEVCTL));
++    ud_ev(0xFB, sie_rd(ep == 1u ? S_TXMAXP : S_RXMAXP), (int)sie_rd(S_RXCOUNT1), sie_rd(S_POWER), c0 >> 16, c0 & 0xFFFFu);
++    ud_bus(1);
++}
++
++static uint32_t usb_host_drive(void) { return ud.on == 2u && !ud.gone; }
++static uint32_t usb_drive_sectors(void) { return usb_host_drive() ? ud.sectors : 0u; }
++static const char *usb_drive_name(void) { return usb_host_drive() ? ud.name : ""; }
++static void usb_drive_counts(uint32_t *c)
++{
++    c[0] = ud.cmds;
++    c[1] = ud.retries;
++    c[2] = ud.resets;
++    c[3] = ud.stalls;
++    c[4] = ud.timeouts;
++    c[5] = (uint32_t)ud.sense[0] << 16 | (uint32_t)ud.sense[1] << 8 | ud.sense[2];
++}
++
++static uint32_t ud_le32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
++static uint32_t ud_be32(const uint8_t *p) { return p[3] | (uint32_t)p[2] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[0] << 24; }
++
++/* n bytes to the stick's bulk OUT, a packet at a time: 0, or UD_STALL / UD_ERR / UD_TIMEOUT */
++static int ud_out(const uint8_t *p, uint32_t n, uint32_t ms)
++{
++    uint32_t k, t, csr, errs = 0, held = UD_V(UD_V_PLAIN) ? 0x01u : 0x03u;   /* (TxPktRdy, and FIFONotEmpty) */
++    sie_wr(S_INDEX, 1);
++    while (n) {
++        k = n < ud.out_mps ? n : ud.out_mps;
++        if (UD_V(UD_V_PLAIN))
++            sie_wr(S_TXTYPE, 0x20u | ud.out_ep);
++        if ((uintptr_t)p & 3u) {
++            __builtin_memcpy(ud_bounce, p, k);
++            fm1_usb_ep_send(1, ud_bounce, k);
++        } else {
++            fm1_usb_ep_send(1, (void *)(uintptr_t)p, k);
++        }
++        sie_wr(S_TXCSR1, 0x01u);                        /* TxPktRdy */
++        t = fm1_ms;
++        for (;;) {
++            csr = sie_rd(S_TXCSR1);
++            ud.lcsr = (uint8_t)csr;
++            if (csr & 0x20u) {                          /* RxStall: the stick halted the endpoint */
++                sie_wr(S_TXCSR1, 0x08u);                /* (the packet flushed, the stall's bit cleared) */
++                ud.stalls++;
++                return UD_STALL;
++            }
++            if (csr & 0x84u) {                          /* Error (no handshake, three times) / NAK limit */
++                if (++errs >= UH_MAX_ERRORS) {
++                    sie_wr(S_TXCSR1, 0x08u);
++                    return UD_ERR;
++                }
++                sie_wr(S_TXCSR1, 0x01u);                /* the same packet again, its toggle kept */
++                continue;
++            }
++            if (!(csr & held))                          /* taken (ACK): TxPktRdy and FIFONotEmpty clear */
++                break;
++            if (fm1_ms - t > ms) {
++                ud_snap(1);
++                sie_wr(S_TXCSR1, 0x08u);
++                ud.timeouts++;
++                return UD_TIMEOUT;
++            }
++            fm1_wdt_feed();
++        }
++        p += k;
++        n -= k;
++    }
++    return 0;
++}
++
++/* up to n bytes from the stick's bulk IN, until a short packet: the bytes, or UD_STALL / UD_ERR / UD_TIMEOUT. A packet
++ * goes straight into p while 68 bytes or more are left (the DMA may write past a packet's end, as the driver's own RX
++ * buffers allow 4 bytes for), else through ud_bounce */
++static int ud_in(uint8_t *p, uint32_t n, uint32_t ms)
++{
++    uint32_t got = 0, k, left, t, csr, errs = 0;
++    uint8_t *to;
++    sie_wr(S_INDEX, 2);
++    while (got < n) {
++        left = n - got;
++        to = left >= 68u && !((uintptr_t)(p + got) & 3u) ? p + got : ud_bounce;
++        fm1_usb_ep_rxbuf(2, to);
++        if (UD_V(UD_V_PLAIN))
++            sie_wr(S_RXTYPE, 0x20u | ud.in_ep);
++        sie_wr(S_RXCSR1, 0x20u);                        /* ReqPkt */
++        t = fm1_ms;
++        for (;;) {
++            csr = sie_rd(S_RXCSR1);
++            ud.lcsr = (uint8_t)csr;
++            if (csr & 0x40u) {                          /* RxStall */
++                sie_wr(S_RXCSR1, 0);
++                ud.stalls++;
++                return UD_STALL;
++            }
++            if (csr & 0x0Cu) {                          /* Error / DataError: asked again, the toggle kept */
++                if (++errs >= UH_MAX_ERRORS) {
++                    sie_wr(S_RXCSR1, 0);
++                    return UD_ERR;
++                }
++                sie_wr(S_RXCSR1, 0x20u);
++                continue;
++            }
++            if (csr & 0x01u)                            /* RxPktRdy */
++                break;
++            if (fm1_ms - t > ms) {
++                ud_snap(2);
++                sie_wr(S_RXCSR1, 0);
++                ud.timeouts++;
++                return UD_TIMEOUT;
++            }
++            fm1_wdt_feed();
++        }
++        k = sie_rd(S_RXCOUNT1) | (sie_rd(S_RXCOUNT2) << 8);
++        fm1_usb_rx_sync();
++        if (k > ud.in_mps || k > left) {                /* more than a packet, or more than asked: out of step */
++            sie_wr(S_RXCSR1, 0x10u);
++            return UD_ERR;
++        }
++        if (to == ud_bounce)
++            __builtin_memcpy(p + got, ud_bounce, k);
++        sie_wr(S_RXCSR1, 0x10u);                        /* the packet released */
++        got += k;
++        if (k < ud.in_mps)                              /* a short packet: the transfer's end */
++            break;
++    }
++    return (int)got;
++}
++
++/* the pipes: host EP1 to the stick's OUT, EP2 from its IN, both bulk, their toggles DATA0, their FIFOs empty. No NAK
++ * limit (interval 0): a stick busy with a write NAKs as long as it likes, and ud_out / ud_in time it */
++static void ud_pipes(void)
++{
++    uint32_t all = !UD_V(UD_V_PLAIN);                   /* (the plain way: only what PHREAK's reader writes) */
++    sie_wr(S_FADDR, uh.dev);
++    sie_wr(S_INDEX, 1);
++    sie_wr(S_TXMAXP, 0xFF);                             /* (the AC79 SDK's: the DMA count sizes the packet) */
++    if (all)
++        sie_wr(S_TXCSR2, 0x20u);                        /* MODE: TX, as uh_start_ep has it (not ISO) */
++    sie_wr(S_TXCSR1, 0x48u);                            /* ClrDataTog | FlushFIFO */
++    sie_wr(S_TXTYPE, 0x20u | ud.out_ep);
++    if (all)
++        sie_wr(S_TXINTERVAL, 0);
++    sie_wr(S_INDEX, 2);
++    if (all) {
++        sie_wr(S_TXCSR2, 0);                            /* MODE: RX (not ISO) */
++        sie_wr(S_RXCSR2, 0);
++    }
++    sie_wr(S_RXMAXP, 0xFF);
++    sie_wr(S_RXCSR1, 0x90u);                            /* ClrDataTog | FlushFIFO */
++    sie_wr(S_RXTYPE, 0x20u | ud.in_ep);
++    if (all)
++        sie_wr(S_RXINTERVAL, 0);
++}
++
++/* CLEAR_FEATURE(ENDPOINT_HALT) on the stick's IN (in 1) or OUT, and that pipe's toggle back to DATA0 as the stick's */
++static int ud_clear(uint32_t in)
++{
++    int r = uh_ctl(uh.dev, 0x02, 1, 0, (uint16_t)(in ? 0x80u | ud.in_ep : ud.out_ep), 0, 0, ud.mps0);
++    sie_wr(S_INDEX, in ? 2 : 1);
++    sie_wr(in ? S_RXCSR1 : S_TXCSR1, in ? 0x90u : 0x48u);
++    return r;
++}
++
++/* BOT 5.3.4's reset recovery: Bulk-Only Mass Storage Reset, then both halts cleared. A stick that refuses is gone */
++static void ud_recover(void)
++{
++    uint32_t k = 1;
++    int r;
++    ud.resets++;
++    r = uh_ctl(uh.dev, 0x21, 0xFF, 0, ud.iface, 0, 0, ud.mps0);
++    if (r >= 0 && (k = 2, r = ud_clear(1)) >= 0)
++        k = 3, r = ud_clear(0);
++    if (r < 0)
++        ud.gone = 1;
++    ud_ev(0xFD, r < 0 ? k : 0u, r, 0, 0, 0);
++}
++
++/* One command (cdb, clen bytes) with n bytes of data in (in 1) or out: 0 done; 1 the stick said no (ud_sense says
++ * why); < 0 the transport failed (reset recovery done; ud.gone if that failed too). ud.residue: the CSW's */
++static int ud_cmd(const uint8_t *cdb, uint32_t clen, uint32_t in, void *buf, uint32_t n)
++{
++    uint8_t *c = ud_cbw, csw[13];
++    uint32_t i, t0 = fm1_ms, stage = 1, got = 0;        /* (the trace's: where it got to, the data's bytes) */
++    int r;
++    if (ud.gone)
++        return UD_ERR;
++    ud.cmds++;
++    __builtin_memset(c, 0, sizeof ud_cbw);
++    c[0] = 'U', c[1] = 'S', c[2] = 'B', c[3] = 'C';
++    ud.tag++;
++    for (i = 0; i < 4u; i++) {
++        c[4 + i] = (uint8_t)(ud.tag >> (8u * i));
++        c[8 + i] = (uint8_t)(n >> (8u * i));
++    }
++    c[12] = in ? 0x80u : 0u;
++    c[14] = (uint8_t)clen;
++    __builtin_memcpy(c + 15, cdb, clen);
++    sie_wr(S_FADDR, uh.dev);
++    if ((r = ud_out(c, 31, UD_CBW_MS)) < 0)
++        goto recover;                                   /* a CBW refused: only reset recovery helps */
++    if (n) {
++        stage = 2;
++        r = in ? ud_in((uint8_t *)buf, n, UD_DATA_MS) : ud_out((const uint8_t *)buf, n, UD_DATA_MS);
++        if (r == UD_STALL) {                            /* the data cut short: that pipe's halt cleared, then the CSW */
++            if (ud_clear(in) < 0)
++                goto recover;
++        } else if (r < 0) {
++            goto recover;
++        } else if (in) {
++            got = (uint32_t)r;
++        }
++    }
++    stage = 3;
++    r = ud_in(csw, 13, UD_DATA_MS);
++    if (r == UD_STALL) {                                /* the CSW's pipe halted: cleared, asked once more */
++        if (ud_clear(1) < 0)
++            goto recover;
++        r = ud_in(csw, 13, UD_DATA_MS);
++    }
++    if (r != 13)
++        goto recover;                                   /* no CSW */
++    stage = 4;                                          /* another command's, or a phase error */
++    if (ud_le32(csw) != 0x53425355u)
++        r = -5;
++    else if (ud_le32(csw + 4) != ud.tag)
++        r = -6, got = ud_le32(csw + 4);
++    else if (csw[12] > 1u)
++        r = csw[12];
++    else
++        r = 0;
++    if (r)
++        goto recover;
++    ud.residue = ud_le32(csw + 8);
++    ud_ev(cdb[0], 0, csw[12], ud.lcsr, fm1_ms - t0, got);
++    return csw[12];
++recover:
++    ud_fail();
++    ud_ev(cdb[0], stage, r, ud.lcsr, fm1_ms - t0, got);
++    ud_recover();
++    return UD_ERR;
++}
++
++static void ud_sense(void)                              /* REQUEST SENSE into ud.sense (zeros if it fails) */
++{
++    static const uint8_t RS[6] = {0x03, 0, 0, 0, 18, 0};
++    uint8_t b[18];
++    ud.sense[0] = ud.sense[1] = ud.sense[2] = 0;
++    if (ud_cmd(RS, 6, 1, b, 18) == 0) {
++        ud.sense[0] = b[2] & 15u;
++        ud.sense[1] = b[12];
++        ud.sense[2] = b[13];
++    }
++}
++
++static void ud_name(const uint8_t *b)                   /* INQUIRY's vendor (8..15) and product (16..31), spaces closed up */
++{
++    uint32_t i, n = 0;
++    for (i = 8; i < 32u && n < sizeof ud.name - 1u; i++) {
++        char ch = b[i] > 0x20u && b[i] < 0x7Fu ? (char)b[i] : ' ';
++        if (i == 16u && n && ud.name[n - 1u] != ' ')
++            ud.name[n++] = ' ';                         /* (a vendor that fills its 8) */
++        if (ch == ' ' && (!n || ud.name[n - 1u] == ' '))
++            continue;
++        if (n < sizeof ud.name - 1u)
++            ud.name[n++] = ch;
++    }
++    while (n && ud.name[n - 1u] == ' ')
++        n--;
++    ud.name[n] = 0;
++}
++
++/* After SET_CONFIGURATION: the stick asked who it is, until it is ready (some take seconds), for its size, the way
++ * ud_way says, traced. 1 started; 0 not (ud.retry: the transport failed, so another way may do) */
++static int ud_start(void)
++{
++    static const uint8_t INQ[6] = {0x12, 0, 0, 0, 36, 0}, TUR[6] = {0}, CAP[10] = {0x25};
++    uint8_t b[36];
++    uint32_t i, t, t0 = fm1_ms, why = UD_WHY_INQ;
++    int r = UD_ERR;
++    ud.retry = 0;
++    ud_ev(0xF0, ud_way, ud.iface, (uint32_t)ud.in_ep << 4 | ud.out_ep, (uint32_t)ud.in_mps << 8 | ud.out_mps,
++          (uint32_t)uh.dev << 8 | ud.port);
++    ud_ev(0xF1, ud.mps0, ud.cfg, 0, 0, 0);
++    if (UD_V(UD_V_PLAIN))
++        uh_wait(UD_V(UD_V_SLOW) ? 1000u : 100u);        /* (the stick settles after SET_CONFIGURATION) */
++    ud_pipes();
++    if (!UD_V(UD_V_NOLUN)) {                            /* GET MAX LUN: many sticks stall it; LUN 0 either way */
++        r = uh_ctl(uh.dev, 0xA1, 0xFE, 0, ud.iface, 1, b, ud.mps0);
++        ud_ev(0xFE, 0, r, r > 0 ? b[0] : 0u, 0, 0);
++    }
++    for (i = 0; i < 2u && !ud.gone && (r = ud_cmd(INQ, 6, 1, b, 36)) != 0; i++)
++        uh_wait(UD_V(UD_V_SLOW) ? 500u : 30u);
++    if (r)
++        goto fail;
++    ud_name(b);
++    why = UD_WHY_TUR;
++    for (t = fm1_ms; (r = ud_cmd(TUR, 6, 0, 0, 0)) != 0; uh_wait(100)) {
++        if (ud.gone || fm1_ms - t > 5000u)
++            goto fail;
++        if (r > 0)
++            ud_sense();                                 /* (NOT READY, a medium changed: said, and asked again) */
++    }
++    why = UD_WHY_CAP;
++    for (i = 0; i < 5u && !ud.gone && (r = ud_cmd(CAP, 10, 1, b, 8)) != 0; i++) {
++        if (r > 0)
++            ud_sense();
++        uh_wait(50);
++    }
++    if (r)
++        goto fail;
++    ud_bus(2);
++    if (ud.residue || ud_be32(b + 4) != 512u || ud_be32(b) == 0xFFFFFFFFu) {
++        ud_ev(0xFF, UD_WHY_SIZE, 0, 0, fm1_ms - t0, ud_be32(b + 4));
++        return 0;                                       /* (sectors of another size, or over 2 TiB: not taken) */
++    }
++    ud.sectors = ud_be32(b) + 1u;
++    ud_ev(0xFF, UD_WHY_OK, 0, 0, fm1_ms - t0, 0);
++    ud.on = 2;
++    ud.hub_ms = ud.on_ms = fm1_ms;
++    return 1;
++fail:
++    ud_bus(2);
++    ud.retry = r < 0;                                   /* (not a stick that answered no: a NOT READY to the end) */
++    ud_ev(0xFF, why, r, ud.sense[0], fm1_ms - t0, (uint32_t)ud.sense[1] << 8 | ud.sense[2]);
++    return 0;
++}
++
++/* n sectors at lba, read (in 1) into p or written from it: 0, or UD_E_*. A command the stick refuses, or whose transport
++ * fails, goes once more (after its sense, or the reset recovery) */
++static int ud_rw(uint32_t lba, uint8_t *p, uint32_t n, uint32_t in)
++{
++    uint8_t cdb[10];
++    uint32_t k, tries;
++    int r;
++    if (!usb_host_drive())
++        return UD_E_STATE;
++    if (n > ud.sectors || lba > ud.sectors - n)
++        return UD_E_RANGE;
++    while (n) {
++        k = n < UD_MAX_N ? n : UD_MAX_N;
++        cdb[0] = in ? 0x28u : 0x2Au;                    /* READ(10), WRITE(10) */
++        cdb[1] = 0;
++        cdb[2] = (uint8_t)(lba >> 24);
++        cdb[3] = (uint8_t)(lba >> 16);
++        cdb[4] = (uint8_t)(lba >> 8);
++        cdb[5] = (uint8_t)lba;
++        cdb[6] = 0;
++        cdb[7] = (uint8_t)(k >> 8);
++        cdb[8] = (uint8_t)k;
++        cdb[9] = 0;
++        for (tries = 0;; tries++) {
++            r = ud_cmd(cdb, 10, in, p, k * 512u);
++            if (r == 0 && !ud.residue)
++                break;
++            if (ud.gone)
++                return UD_E_GONE;
++            if (tries)
++                return UD_E_IO;
++            if (r > 0)
++                ud_sense();                             /* (a unit attention: said once, then the command goes) */
++            ud.retries++;
++        }
++        lba += k;
++        p += k * 512u;
++        n -= k;
++    }
++    return 0;
++}
++static int usb_drive_read(uint32_t lba, void *buf, uint32_t n) { return ud_rw(lba, (uint8_t *)buf, n, 1); }
++static int usb_drive_write(uint32_t lba, const void *buf, uint32_t n)
++{
++    return ud_rw(lba, (uint8_t *)(uintptr_t)buf, n, 0);
++}
++
++/* the device at addr (its configuration in uh_cfg, total bytes) as a stick: configured, its pipes noted. 2, or 0 */
++static int uh_probe_msc(uint8_t depth, uint8_t addr, uint8_t mps, uint32_t total)
++{
++    uh_msc_t s;
++    int r;
++    if (!uh_parse_msc(uh_cfg, total, &s))
++        return 0;
++    r = uh_ctl(addr, 0x00, 9, s.cfg, 0, 0, 0, mps);    /* SET_CONFIGURATION */
++    ud_ev(0xE4, 0, r, 0, 0, 0);
++    if (r < 0)
++        return UH_CTLFAIL(depth);
++    ud = (ud_t){0};
++    ud.cfg = s.cfg;
++    ud.iface = s.iface;
++    ud.in_ep = s.in_ep;
++    ud.out_ep = s.out_ep;
++    ud.in_mps = (uint8_t)s.in_mps;
++    ud.out_mps = (uint8_t)s.out_mps;
++    ud.mps0 = mps;
++    ud.port = depth ? (uint8_t)(addr - UH_FIRST_ADDR) : 0u;   /* (a hub port's device has address 1 + port) */
++    ud.on = 1;
++    uh.dev = addr;
++    return 2;
++}
++
++static void ud_end(void)                                /* the stick forgotten (unplugged, or the mode switched) */
++{
++    ud.on = 0;
++    ud.gone = 0;
++}
++
++static void ud_ev_cfg(const uint8_t *d, uint32_t len)  /* 0xE3: a configuration without MIDI, its interfaces */
++{
++    uint32_t i = 0, k = 0, f = 0;
++    uh_msc_t s;
++    while (i + 2u <= len && d[i] >= 2u && i + d[i] <= len) {
++        if (d[i + 1] == 4u && d[i] >= 9u && !k++)
++            f = i;
++        i += d[i];
++    }
++    uh_parse_msc(d, len, &s);
++    ud_ev(0xE3, 0, (int)k, k ? d[f + 5] : 0u, k ? (uint32_t)d[f + 6] << 8 | d[f + 7] : 0u,
++          (uint32_t)s.in_ep << 8 | s.out_ep);
++}
++#define UD_EV(...) ud_ev(__VA_ARGS__)
++#define UD_BUS(w) ud_bus(w)
++#else
++#define UD_EV(...) ((void)0)
++#define UD_BUS(w) ((void)0)
++#endif /* FELUCCA_USB_HOST_MSC */
++
+ /* ---------------------------------------------------- enumeration --- */
+ static int uh_hub_probe(uint8_t addr, uint8_t mps, uint8_t cfgval, uh_midi_t *m);
+ 
+ /* The device at address 0 (just reset): give it an address, read its configuration, and if it has a USB-MIDI
+- * streaming interface select it. 1 = found, 0 = no (including a hub below depth 0 and a device that fails). */
++ * streaming interface select it. 1 = found, 0 = no (including a hub below depth 0 and a device that fails).
++ * (flutter) 2 = a stick, configured (FELUCCA_USB_HOST_MSC: a device without MIDI that is one) */
+ static int uh_probe(uint8_t depth, uh_midi_t *m)
+ {
+     uint8_t d8[8], mps, cls, addr = uh.next_addr++;
+     uint32_t total;
+     int r;
+     r = uh_ctl(0, 0x80, 6, 0x0100, 0, 8, d8, 8);        /* GET_DESCRIPTOR(device), first 8 bytes */
++    UD_EV(0xE0, depth, r, r >= 8 ? d8[4] : 0u, r >= 8 ? d8[7] : 0u, 0);   /* (flutter: the stick's trace, here on) */
+     if (r < 8)
+         return 0;
+     if (!depth)
+         uh.answered = 1;
+     mps = d8[7] == 16u || d8[7] == 32u || d8[7] == 64u ? d8[7] : 8u;
+     cls = d8[4];
+-    if (uh_ctl(0, 0x00, 5, addr, 0, 0, 0, mps) < 0)     /* SET_ADDRESS */
+-        return 0;
++    r = uh_ctl(0, 0x00, 5, addr, 0, 0, 0, mps);         /* SET_ADDRESS */
++    UD_EV(0xE1, addr, r, 0, 0, 0);
++    if (r < 0)
++        return UH_CTLFAIL(depth);
+     uh_wait(10);                                        /* the device settles to its new address */
+     r = uh_ctl(addr, 0x80, 6, 0x0200, 0, 9, uh_cfg, mps);
++    UD_EV(0xE2, 0, r < 0 ? r : 0, 0, 0, r < 0 ? 0u : (uint32_t)r);
+     if (r < 9)
+-        return 0;
++        return r < 0 ? UH_CTLFAIL(depth) : 0;
+     total = (uint32_t)(uh_cfg[2] | uh_cfg[3] << 8);
+     if (total > sizeof uh_cfg)
+         total = sizeof uh_cfg;
+     if (total > 9u) {
+         r = uh_ctl(addr, 0x80, 6, 0x0200, 0, (uint16_t)total, uh_cfg, mps);
++        UD_EV(0xE2, 1, r < 0 ? r : 0, 0, 0, r < 0 ? 0u : (uint32_t)r);
+         if (r < 9)
+-            return 0;
++            return r < 0 ? UH_CTLFAIL(depth) : 0;
+         total = (uint32_t)r;
+     }
+     if (cls == 9u)                                      /* a hub */
+         return depth == 0u ? uh_hub_probe(addr, mps, uh_cfg[5], m) : 0;
+-    if (!uh_parse_midi(uh_cfg, total, m))
++    if (!uh_parse_midi(uh_cfg, total, m)) {
++#if FELUCCA_USB_HOST_MSC
++        ud_ev_cfg(uh_cfg, total);                       /* (flutter) */
++        return uh_probe_msc(depth, addr, mps, total);
++#else
+         return 0;
++#endif
++    }
+     if (uh_ctl(addr, 0x00, 9, m->cfg, 0, 0, 0, mps) < 0)   /* SET_CONFIGURATION */
+         return 0;
+     if (m->alt && uh_ctl(addr, 0x01, 11, m->alt, m->iface, 0, 0, mps) < 0)   /* SET_INTERFACE */
+@@ -299,6 +904,7 @@
+ {
+     uint8_t b[16], ports, p;                            /* (the hub descriptor is 9 bytes with <= 7 ports) */
+     uint32_t good;
++    int k;
+     if (uh_ctl(addr, 0x00, 9, cfgval, 0, 0, 0, mps) < 0)
+         return 0;
+     if (uh_ctl(addr, 0xA0, 6, 0x2900, 0, 9, b, mps) < 7)   /* hub descriptor */
+@@ -316,8 +922,8 @@
+     for (p = 1; p <= ports; p++) {
+         if (!uh_hub_status(p, b))
+             return 0;
+-        if (uh_hub_port_probe(p, (uint32_t)(b[0] | b[1] << 8), m))
+-            return 1;
++        if ((k = uh_hub_port_probe(p, (uint32_t)(b[0] | b[1] << 8), m)) != 0)
++            return k;                                   /* (flutter) 1 MIDI, or 2 a stick */
+     }
+     return 0;
+ }
+@@ -376,7 +982,12 @@
+     uh_wait(25);
+     fm1_usb_host_attach(ep0buf);
+     uh_wait(25);
++#if FELUCCA_USB_HOST_MSC
++    sie_wr(S_INTRUSBE, 0x3Fu);                          /* (flutter) the bus's events latched, for the stick's trace
++                                                         * (ud_bus; polled, as the device side's 0x07: no IRQ) */
++#else
+     sie_wr(S_INTRUSBE, 0);
++#endif
+     sie_wr(S_INTRTX1E, 0);
+     sie_wr(S_INTRTX2E, 0);
+     sie_wr(S_INTRRX1E, 0);
+@@ -389,12 +1000,57 @@
+     uh.hub_addr = 0;
+ }
+ 
++/* (flutter) what a probe found (uh_probe's value): the MIDI device's endpoints started, a stick started, or said once
++ * per attach that nothing usable is there (uh.tried) */
++static void uh_found(int k, const uh_midi_t *m)
++{
++#if FELUCCA_USB_HOST_MSC
++    int started = k == 2 && ud_start();
++    ud_tron = started ? 2u : 0u;                        /* (the trace ends with the probe, or the stick's start: then
++                                                         * its first failure's) */
++#endif
++    if (k == 1) {
++        uh_start_ep(m);
++        uh.msg = UH_MSG_MIDI;
++        uh.tried = 0;
++        return;
++    }
++#if FELUCCA_USB_HOST_MSC
++    if (k == 2) {
++        if (started) {
++            uh.msg = UH_MSG_DRIVE;
++            uh.tried = 0;
++            return;
++        }
++        ud_end();
++        uh.msg = UH_MSG_NODRIVE;                        /* (said each time: a hub's port is probed once a plug-in) */
++        if (ud.retry && ud_way + 1u < sizeof UD_WAYS) { /* the transport failed: the stick found again, the next way */
++            ud_way++;
++            if (ud_trn)
++                ud_tr[2u * (ud_trn - 1u)] |= 0x80u << 16;   /* (the trace's end says so) */
++            uh.tried = 0;
++            uh.retry_ms = fm1_ms + 500u;
++        } else {
++            ud_way = 0;                                 /* (the next stick, or this one plugged in again: from the first) */
++            uh.tried = 1;
++        }
++        return;
++    }
++#endif
++    if (!uh.tried)
++        uh.msg = UH_MSG_NOMIDI;                         /* said once per attach */
++    uh.tried = 1;
++}
++
+ /* a device is on the line: reset the bus and find the MIDI endpoint */
+ static void uh_connect(void)
+ {
+     uh_midi_t m;
+     uint32_t t;
+     int ok = 0;
++#if FELUCCA_USB_HOST_MSC
++    ud_trace_begin();                                   /* (flutter) */
++#endif
+     if (sie_rd(S_DEVCTL) & 0x20u) {                     /* low speed (FSDev is bit 6, LSDev bit 5) */
+         if (!uh.tried)
+             uh.msg = UH_MSG_LOW;                        /* said once per attach, as NO MIDI is */
+@@ -404,7 +1060,18 @@
+     /* A root reset of 50 ms (USB 2.0 TDRSTR), then the device's recovery. A device that does not answer its first request
+      * at all is reset again with a longer recovery (100, 200, 400, 800, 1600 ms): an Elektron Digitone II answers nothing
+      * after 30 ms of reset and 30 ms of recovery. One that answered and failed later is not reset again. (Melodee's
+-     * 6e615760 does the same for hubs slow to start.) */
++     * 6e615760 does the same for hubs slow to start.) (flutter) With FELUCCA_USB_HOST_MSC, one that answered and then
++     * failed a request is, as a computer does: the FM-1's first stick failed requests once it answered, and answered
++     * them when found again. And nothing is asked before the controller has the device (DEVCTL's FSDev, as PHREAK's
++     * reader waits for) and its frames go out: on the FM-1 (2026-12-11) none went out after the first root reset of a
++     * session, so the stick was asleep (3 ms without a SOF) when asked, and it was reset again until they did. Each
++     * reset's bus is traced (ud_bus). */
++#if FELUCCA_USB_HOST_MSC
++    for (t = 0; t < 500u && !(sie_rd(S_DEVCTL) & 0x40u); t++)
++        uh_wait(1);
++    ud_iu = 0;
++    (void)sie_rd(S_INTRUSB);                            /* (flutter) the bus's events from here */
++#endif
+     for (t = 0; t < UH_ROOT_TRIES; t++) {
+         sie_wr(S_POWER, 0x08u);                         /* bus reset */
+         uh_wait(50);
+@@ -412,18 +1079,15 @@
+         uh_wait(100u << t);
+         uh.next_addr = UH_FIRST_ADDR;
+         uh.answered = 0;
+-        if ((ok = uh_probe(0, &m)) || uh.answered)
++#if FELUCCA_USB_HOST_MSC
++        uh.ctlfail = 0;
++        if (!ud_bus(0) && t + 1u < UH_ROOT_TRIES)
++            continue;                                   /* (flutter) no frames go out yet: reset again */
++#endif
++        if ((ok = uh_probe(0, &m)) || (uh.answered && !UH_AGAIN()))
+             break;
+     }
+-    if (ok) {
+-        uh_start_ep(&m);
+-        uh.msg = UH_MSG_MIDI;
+-        uh.tried = 0;
+-    } else {
+-        if (!uh.tried)
+-            uh.msg = UH_MSG_NOMIDI;                     /* said once per attach */
+-        uh.tried = 1;
+-    }
++    uh_found(ok, &m);                                   /* (flutter) */
+ }
+ 
+ /* Main loop. usb_host_switch requests the mode; this finds and keeps a controller. */
+@@ -437,6 +1101,10 @@
+         usb.config = 0;
+         usb.suspended = 0;
+         uh_session_end();
++#if FELUCCA_USB_HOST_MSC
++        ud_end();                                       /* (flutter) */
++        ud_way = 0;
++#endif
+         uh.fault = 0;
+         uh.tried = 0;
+         if (uh.want) {
+@@ -486,6 +1154,36 @@
+     }
+     if (uh.run)
+         return;
++#if FELUCCA_USB_HOST_MSC
++    if (ud.on) {                                        /* (flutter) a stick, between the application's commands */
++        uint32_t why = 0;                               /* (the trace's: 0 a command's) */
++        if (!ud.gone && (int32_t)(now - uh.t_ms) >= 20) {
++            uh.t_ms = now;
++            if (fm1_usb_line())
++                uh.line_idle = 0;
++            else if (++uh.line_idle >= 5u)
++                ud.gone = 1, why = 1;                   /* 100 ms of a quiet line: unplugged */
++            if (!ud.gone && ud.port && (uint32_t)(now - ud.hub_ms) >= 100u) {
++                uint8_t b[4];
++                ud.hub_ms = now;
++                if (!uh.hub_addr || !uh_hub_status(ud.port, b) || (b[2] & 1u) || !(b[0] & 1u))
++                    ud.gone = 1, why = 2;               /* its hub port changed, or the hub no longer answers */
++            }
++        }
++        if (ud.gone) {                                  /* (also a command's: the stick refused reset recovery) */
++            ud_fail();
++            ud_bus(3);
++            ud_ev(0xFA, why, (int)sie_rd(S_DEVCTL), sie_rd(S_FADDR), (now - ud.on_ms) / 1000u, fm1_usb_line());
++            ud_tron = 0;
++            ud_end();
++            uh_host_up();
++            uh.tried = 0;
++            uh.retry_ms = now + 500u;
++            uh.msg = UH_MSG_LOST;
++        }
++        return;
++    }
++#endif
+     if ((int32_t)(now - uh.t_ms) < 20 || (int32_t)(now - uh.retry_ms) < 0)
+         return;
+     uh.t_ms = now;
+@@ -503,15 +1201,16 @@
+         if (uh.hub_addr && uh.hub_ports && (uint32_t)(now - uh.hub_poll_ms) >= 100u) {
+             uint8_t b[4], p = uh.hub_poll_port;
+             uh_midi_t m;
++            int k;
+             uh.hub_poll_ms = now;
+             uh.hub_poll_port = p == uh.hub_ports ? 1u : (uint8_t)(p + 1u);
+             if (uh_hub_status(p, b) && (b[2] & 1u) && (b[0] & 1u) && !(b[1] & 2u)) {
+                 uh_wait(100);                          /* newly attached device settles before port reset */
+-                if (uh_hub_status(p, b) && uh_hub_port_probe(p, (uint32_t)(b[0] | b[1] << 8), &m)) {
+-                    uh_start_ep(&m);
+-                    uh.msg = UH_MSG_MIDI;
+-                    uh.tried = 0;
+-                }
++#if FELUCCA_USB_HOST_MSC
++                ud_trace_begin();                       /* (flutter) */
++#endif
++                if (uh_hub_status(p, b) && (k = uh_hub_port_probe(p, (uint32_t)(b[0] | b[1] << 8), &m)) != 0)
++                    uh_found(k, &m);                    /* (flutter) MIDI, or a stick */
+             }
+         }
+         return;                                        /* direct failures wait for root unplug/replug */
+--- a/chip/usb_host_desc.h
++++ b/chip/usb_host_desc.h
+@@ -1,12 +1,14 @@
+ /* SPDX-License-Identifier: MPL-2.0
+  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+  * Copyright (C) 2026 Adrien Tibi (Recursive Field Instruments)
+- * Ported from Melodee; source revisions and MPL permission: see NOTICE. */
++ * Ported from Melodee; source revisions and MPL permission: see NOTICE.
++ * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": uh_parse_msc (FELUCCA_USB_HOST_MSC) */
+ /* USB host: what the host reads from an attached device, with no register access (usb_host.c uses it; the host
+  * tests include it alone).
+  *   uh_parse_midi   a configuration descriptor -> the first MIDI 1.0 streaming alternate setting with usable
+  *                   IN and/or OUT endpoints (an output-only synth is usable too)
+- *   uh_midi_ok      one USB-MIDI event packet -> 1 when it is a channel message or a clock / transport byte */
++ *   uh_midi_ok      one USB-MIDI event packet -> 1 when it is a channel message or a clock / transport byte
++ *   uh_parse_msc    (flutter) a configuration descriptor -> its USB mass-storage interface (SCSI, bulk-only) */
+ #pragma once
+ #include <stdint.h>
+ 
+@@ -73,6 +75,59 @@
+     return m->found;
+ }
+ 
++#if FELUCCA_USB_HOST_MSC
++/* (flutter) USB mass storage: the first interface (alternate setting 0) of class 8 (mass storage), subclass 6 (SCSI
++ * transparent), protocol 0x50 (bulk-only transport) with a bulk IN and a bulk OUT endpoint: a stick, a card reader */
++typedef struct {
++    uint8_t found;               /* both endpoints found */
++    uint8_t cfg, iface;          /* bConfigurationValue, its interface */
++    uint8_t in_ep, out_ep;       /* endpoint numbers (without the direction bit) */
++    uint16_t in_mps, out_mps;
++} uh_msc_t;
++
++static int uh_parse_msc(const uint8_t *d, uint32_t len, uh_msc_t *s)
++{
++    uint32_t i = 0;
++    uint8_t cfg = 0, in_msc = 0;
++    *s = (uh_msc_t){0};
++    while (i + 2u <= len) {
++        uint32_t l = d[i];
++        if (l < 2u || i + l > len)
++            break;
++        if (d[i + 1] == 2u && l >= 9u) {
++            cfg = d[i + 5];
++        } else if (d[i + 1] == 4u && l >= 9u) {
++            if (s->in_ep && s->out_ep)
++                break;                                  /* (the next interface: never combined) */
++            in_msc = d[i + 3] == 0u && d[i + 5] == 8u && d[i + 6] == 6u && d[i + 7] == 0x50u;
++            s->in_ep = s->out_ep = 0;
++            if (in_msc) {
++                s->cfg = cfg;
++                s->iface = d[i + 2];
++            }
++        } else if (d[i + 1] == 5u && l >= 7u && in_msc) {
++            uint8_t ea = d[i + 2];
++            uint16_t mps = (uint16_t)(d[i + 4] | d[i + 5] << 8);
++            if (mps == 128u || mps == 256u || mps == 512u)
++                mps = 64u;                              /* a high-speed size at full speed: 64, as for MIDI above */
++            if ((d[i + 3] & 3u) == 2u && (ea & 15u) && !(ea & 0x70u) &&
++                (mps == 8u || mps == 16u || mps == 32u || mps == 64u)) {
++                if ((ea & 0x80u) && !s->in_ep) {
++                    s->in_ep = ea & 15u;
++                    s->in_mps = mps;
++                } else if (!(ea & 0x80u) && !s->out_ep) {
++                    s->out_ep = ea & 15u;
++                    s->out_mps = mps;
++                }
++            }
++        }
++        i += l;
++    }
++    s->found = s->in_ep && s->out_ep;
++    return s->found;
++}
++#endif
++
+ /* A USB-MIDI event packet: cable / CIN, then the MIDI bytes. Channel messages (CIN 8..E whose status matches)
+  * and the one-byte clock, start, continue and stop are passed on; SysEx and everything else is not: a
+  * controller has no business with the SysEx commands (update, editor) that usb.c's own parser answers. The
+--- a/tests/run_usb_host_tests.sh
++++ b/tests/run_usb_host_tests.sh
+@@ -10,7 +10,7 @@
+ D="-DTEST_HOST=0 -DTEST_UAC=1"
+ # desc-*: the device descriptors in an option set. TEST_GOLDEN_* are the CRC-32s the bsp built before
+ # FELUCCA_UAC_MIDI_LAST (with it and FELUCCA_UAC_IAD 0, a build's descriptors stay byte for byte).
+-for mode in host host-audio host-name device loader \
++for mode in host host-audio host-name host-msc device loader \
+         desc-midi desc-in desc-in-cdc desc-in-cdc1 desc-in-48k desc-asfirst desc-out desc-out-asfirst-cdc \
+         desc-out-48k-asfirst desc-last desc-last-cdc desc-last-cdc1 desc-last-48k desc-last-out \
+         desc-last-out-cdc desc-last-out-48k-cdc2 desc-last-asfirst desc-last-iad desc-last-out-iad-cdc desc-iad \
+@@ -19,6 +19,7 @@
+         host) flags="" ;;
+         host-audio) flags="-DTEST_UAC=1" ;;
+         host-name) flags="-DFELUCCA_USB_HOST_NAME=1" ;;
++        host-msc) flags="-DFELUCCA_USB_HOST_MSC=1" ;;     # (flutter) a USB stick (usb_host.c's "the stick")
+         device) flags="-DTEST_HOST=0" ;;
+         loader) flags="-DFELUCCA_LOADER=1" ;;
+         desc-midi) flags="-DTEST_HOST=0 -DTEST_GOLDEN_PLAIN=0xD8A90D6A -DTEST_GOLDEN_CDC=0xB0107332" ;;
+--- a/tests/usb_host_test.c
++++ b/tests/usb_host_test.c
+@@ -5,13 +5,18 @@
+ /* USB MIDI host (chip/usb_host.c, usb_host_desc.h): the production code against a model of the SIE and of
+  * what hangs on the cable. The model answers EP0 requests the way a keyboard, a hub and a mass-storage stick do,
+  * so this tests the enumeration order, the hub handling, the packet filter and the fault paths. It does not test
+- * the controller: the register sequences come from the AC79 SDK's USB0 host code and need a bench. */
++ * the controller: the register sequences come from the AC79 SDK's USB0 host code and need a bench.
++ * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": the stick's bulk side (a BOT device on a RAM disk)
++ * and its tests, with FELUCCA_USB_HOST_MSC (run_usb_host_tests.sh's host-msc) */
+ #include <assert.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include "../chip/fm1_usb.h"
++#ifndef FELUCCA_USB_HOST_MSC
++#define FELUCCA_USB_HOST_MSC 0                          /* (flutter) (the stick's model below needs it before usb.c) */
++#endif
+ 
+ /* ------------------------------------------------------- the devices --- */
+ enum { KBD, HUB, STICK, NDEV };
+@@ -91,6 +96,7 @@
+ static uint32_t ctl_requests, setup_requests, rx_toggle_clears;
+ static uint32_t tx_toggle_clears, off_count;
+ static uint32_t root_resets, host_attaches, port_resets[8];
++static uint32_t sof_after, frame_n;                     /* (flutter) no frames go out until the bus's sof_after + 1st reset */
+ static uint32_t wire[512], wire_n;
+ static dev_t_ *pend_dev;
+ static uint8_t pend_addr;
+@@ -109,10 +115,286 @@
+     return 0;
+ }
+ 
++#if FELUCCA_USB_HOST_MSC
++/* ----------------------------------- (flutter) the stick's bulk side --- */
++/* The stick as a bulk-only (BOT) device: SCSI INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY(10), READ(10) and
++ * WRITE(10) on a RAM disk, through its bulk OUT (host EP1, TX) and IN (host EP2, RX). Both ends' data toggles are kept:
++ * a packet of the toggle its receiver has already seen is ACKed and dropped (counted in tog_errs), so a host that does
++ * not reset its toggle where the stick resets its own shows. Each DMA into the host's memory writes 4 bytes past the
++ * packet, as a DMA might: under ASan a buffer without room for them fails. Faults, each counting down: TEST UNIT READY
++ * not ready, a unit attention, a READ's data stage stalled, a phase error, a CSW of another tag, a WRITE's first packet
++ * NAKed for `busy` polls (a write the stick is busy with); nak: everything NAKed (a hung stick); hang_once: everything
++ * NAKed from its first bulk packet until it is reset or configured again, once (a stick whose first start fails, as
++ * the FM-1's first sticks did, and whose next works); cfg_refuse: its configuration descriptor refused that many times */
++enum { SK_CBW, SK_IN, SK_OUT, SK_CSW };
++#define SK_MAX 640u
++static struct {
++    uint8_t disk[SK_MAX * 512u];
++    uint32_t sectors, block;                            /* what READ CAPACITY says */
++    uint8_t state, halt_in, halt_out, d_in, d_out, h_in, h_out, tx_pend, nak, lun_stall;
++    uint8_t key, asc, ascq, resp[64], pkt[64];
++    const uint8_t *src;
++    uint8_t *dst;
++    uint32_t tag, dlen, have, done, status, phase_now;
++    uint32_t not_ready, ua, stall_read, phase, bad_tag, busy, busy_left, hang_once, cfg_refuse;
++    uint32_t cbws, resets, clears, tog_errs, proto_errs;
++} sk;
++
++static uint32_t sk_le(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
++static uint32_t sk_be(const uint8_t *p) { return p[3] | (uint32_t)p[2] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[0] << 24; }
++static void sk_put(uint8_t *p, uint32_t v, int be)
++{
++    for (int i = 0; i < 4; i++)
++        p[be ? 3 - i : i] = (uint8_t)(v >> (8 * i));
++}
++
++static void sk_init(uint32_t sectors, uint32_t block)
++{
++    uint32_t i;
++    memset(&sk, 0, sizeof sk);
++    sk.sectors = sectors;
++    sk.block = block;
++    for (i = 0; i < sizeof sk.disk; i++)
++        sk.disk[i] = (uint8_t)(i * 7u + (i >> 9));
++}
++
++static void sk_reset(void)                              /* a bus or port reset, SET_CONFIGURATION: the pipes as new */
++{
++    sk.state = SK_CBW;
++    sk.halt_in = sk.halt_out = sk.d_in = sk.d_out = sk.tx_pend = 0;
++    sk.busy_left = 0;
++    if (sk.hang_once == 2u)
++        sk.nak = 0, sk.hang_once = 0;
++}
++
++static void sk_hang_once(void)                          /* its first bulk packet: hung, until it is reset */
++{
++    if (sk.hang_once == 1u)
++        sk.nak = 1, sk.hang_once = 2;
++}
++
++static int sk_here(void) { return by_addr(common[0]) == &dev[STICK]; }
++static void sk_sense(uint8_t key, uint8_t asc) { sk.key = key, sk.asc = asc, sk.ascq = 0; }
++
++static void sk_command(const uint8_t *c)                /* a CBW */
++{
++    const uint8_t *cdb = c + 15;
++    uint32_t in = c[12] & 0x80u, lba = sk_be(cdb + 2), n = (uint32_t)cdb[7] << 8 | cdb[8];
++    sk.cbws++;
++    sk.tag = sk_le(c + 4);
++    sk.dlen = sk_le(c + 8);
++    sk.done = sk.have = sk.status = 0;
++    sk.src = sk.resp;
++    sk.dst = 0;
++    sk.phase_now = sk.phase ? (sk.phase--, 1u) : 0u;
++    switch (cdb[0]) {
++    case 0x12:                                          /* INQUIRY */
++        memset(sk.resp, 0, 36);
++        sk.resp[1] = 0x80;                              /* removable */
++        sk.resp[2] = 2;
++        sk.resp[4] = 31;
++        memcpy(sk.resp + 8, "TEST    STIK 2.0        1.00", 28);
++        sk.have = 36;
++        break;
++    case 0x00:                                          /* TEST UNIT READY */
++        if (sk.not_ready) {
++            sk.not_ready--;
++            sk.status = 1;
++            sk_sense(2, 0x3A);                          /* NOT READY, medium not present */
++        }
++        break;
++    case 0x03:                                          /* REQUEST SENSE (fixed format) */
++        memset(sk.resp, 0, 18);
++        sk.resp[0] = 0x70;
++        sk.resp[2] = sk.key;
++        sk.resp[7] = 10;
++        sk.resp[12] = sk.asc;
++        sk.resp[13] = sk.ascq;
++        sk.have = 18;
++        sk_sense(0, 0);
++        break;
++    case 0x25:                                          /* READ CAPACITY(10) */
++        sk_put(sk.resp, sk.sectors - 1u, 1);
++        sk_put(sk.resp + 4, sk.block, 1);
++        sk.have = 8;
++        break;
++    case 0x28:                                          /* READ(10) */
++    case 0x2A:                                          /* WRITE(10) */
++        if (sk.ua) {
++            sk.ua--;
++            sk.status = 1;
++            sk_sense(6, 0x28);                          /* UNIT ATTENTION, the medium may have changed */
++        } else if (lba > sk.sectors || n > sk.sectors - lba || n * 512u != sk.dlen || !in != (cdb[0] == 0x2A)) {
++            sk.status = 1;
++            sk_sense(5, 0x21);                          /* ILLEGAL REQUEST (the host checks its range itself) */
++            sk.proto_errs++;
++        } else if (cdb[0] == 0x28 && sk.stall_read) {
++            sk.stall_read--;
++            sk.status = 1;
++            sk_sense(3, 0x11);                          /* MEDIUM ERROR, unrecovered read error */
++        } else if (cdb[0] == 0x28) {
++            sk.src = sk.disk + lba * 512u;
++            sk.have = n * 512u;
++        } else {
++            sk.dst = sk.disk + lba * 512u;
++            sk.have = n * 512u;
++            sk.busy_left = sk.busy;
++        }
++        break;
++    default:
++        sk.status = 1;
++        sk_sense(5, 0x20);                              /* ILLEGAL REQUEST, invalid command */
++        break;
++    }
++    if (!sk.dlen) {
++        sk.state = SK_CSW;
++    } else if (sk.status) {                             /* the data refused: its pipe halted (BOT 6.7.2, 6.7.3) */
++        if (in)
++            sk.halt_in = 1;
++        else
++            sk.halt_out = 1;
++        sk.state = SK_CSW;
++    } else {
++        sk.state = in ? SK_IN : SK_OUT;
++    }
++}
++
++static int sk_out(const uint8_t *p, uint32_t n)         /* a packet on the bulk OUT: 0 ACK, -1 STALL, -2 NAK */
++{
++    sk_hang_once();
++    if (sk.nak)
++        return -2;
++    if (sk.halt_out)
++        return -1;
++    if (sk.h_out != sk.d_out) {                         /* ACKed and dropped: a toggle the stick has seen */
++        sk.tog_errs++;
++        sk.h_out ^= 1u;
++        return 0;
++    }
++    sk.h_out ^= 1u;
++    sk.d_out ^= 1u;
++    if (sk.state == SK_CBW && n == 31u && !memcmp(p, "USBC", 4)) {
++        sk_command(p);
++    } else if (sk.state == SK_OUT) {
++        uint32_t k = n < sk.dlen - sk.done ? n : sk.dlen - sk.done;
++        if (sk.dst)
++            memcpy(sk.dst + sk.done, p, k);
++        sk.done += k;
++        if (sk.done >= sk.dlen)
++            sk.state = SK_CSW;
++    } else {
++        sk.proto_errs++;                                /* (a packet the stick did not expect) */
++    }
++    return 0;
++}
++
++static int sk_in(void)                                  /* an IN token: the packet in sk.pkt (its bytes), -1 STALL, -2 NAK */
++{
++    uint32_t k, end;
++    sk_hang_once();
++    for (;;) {
++        if (sk.nak)
++            return -2;
++        if (sk.halt_in)
++            return -1;
++        if (sk.state == SK_IN) {
++            end = sk.have < sk.dlen ? sk.have : sk.dlen;
++            k = end - sk.done < 64u ? end - sk.done : 64u;
++            memcpy(sk.pkt, sk.src + sk.done, k);
++            sk.done += k;
++            if (sk.done >= end) {
++                sk.state = SK_CSW;
++                if (sk.done < sk.dlen && k == 64u)
++                    sk.halt_in = 1;                     /* less than asked, and no short packet to say so: halted */
++            }
++        } else if (sk.state == SK_CSW) {
++            memcpy(sk.pkt, "USBS", 4);
++            sk_put(sk.pkt + 4, sk.tag + (sk.bad_tag ? (sk.bad_tag--, 1u) : 0u), 0);
++            sk_put(sk.pkt + 8, sk.dlen - sk.done, 0);
++            sk.pkt[12] = sk.phase_now ? 2u : (uint8_t)sk.status;
++            k = 13;
++            sk.state = SK_CBW;
++        } else {
++            return -2;                                  /* nothing to send */
++        }
++        if (sk.d_in != sk.h_in) {                       /* the host ACKs and drops a toggle it has seen: lost */
++            sk.d_in ^= 1u;
++            sk.tog_errs++;
++            continue;
++        }
++        sk.d_in ^= 1u;
++        sk.h_in ^= 1u;
++        return (int)k;
++    }
++}
++
++static void sk_tx_done(int r)
++{
++    regs[1][17] = r == 0 ? 0u : r == -1 ? 0x20u : 3u;   /* ACK: TxPktRdy and FIFONotEmpty clear; RxStall; NAK: held */
++    sk.tx_pend = r == -2;
++}
++
++static void sk_tx(uint32_t v)                           /* host EP1's TXCSR1 written, the stick addressed */
++{
++    if (v & 0x40u)
++        sk.h_out = 0;                                   /* ClrDataTog */
++    if (!(v & 1u)) {
++        regs[1][17] = 0;                                /* flushed, or the flags cleared: a packet held is gone */
++        sk.tx_pend = 0;
++        return;
++    }
++    if (bus_dead) {
++        regs[1][17] = 0x04;                             /* no handshake */
++        return;
++    }
++    if (sk.state == SK_OUT && sk.busy_left && !sk.nak && !sk.halt_out) {
++        regs[1][17] = 3;                                /* NAKed until busy_left reads have passed (sk_tx_poll) */
++        sk.tx_pend = 1;
++        return;
++    }
++    sk_tx_done(sk_out(ep_tadr[1], ep_cnt[1]));
++}
++
++static void sk_tx_poll(void)                            /* TXCSR1 read: a packet held back, taken at last */
++{
++    if (sk.tx_pend && sk.busy_left && !--sk.busy_left)
++        sk_tx_done(sk_out(ep_tadr[1], ep_cnt[1]));
++}
++
++static void sk_rx(uint32_t v)                           /* host EP2's RXCSR1 written, the stick addressed */
++{
++    int k;
++    if (v & 0x80u)
++        sk.h_in = 0;                                    /* ClrDataTog */
++    if (v != 0x20u) {                                   /* 0x10 releases the packet; 0 and 0x90 clear the flags */
++        regs[2][20] = v == 0x10u ? (uint8_t)(regs[2][20] & ~1u) : 0u;
++        return;
++    }
++    if (bus_dead) {
++        regs[2][20] = 0x04;
++        return;
++    }
++    k = sk_in();
++    if (k < 0) {
++        regs[2][20] = k == -1 ? 0x40u : 0x20u;          /* RxStall; NAK: the request stays */
++        return;
++    }
++    assert(ep_radr[2]);
++    memcpy(ep_radr[2], sk.pkt, (size_t)k);
++    memset((uint8_t *)ep_radr[2] + k, 0xEE, 4);         /* (the word past the packet: see above) */
++    regs[2][22] = (uint8_t)k;
++    regs[2][23] = 0;
++    regs[2][20] = 1;
++}
++#endif
++
+ static void bus_reset(void)
+ {
+     int i;
+     root_resets++;
++#if FELUCCA_USB_HOST_MSC
++    sk_reset();                                         /* (flutter) */
++#endif
+     for (i = 0; i < NDEV; i++) {
+         dev[i].addr = 0;
+         dev[i].cfg = 0;
+@@ -142,6 +424,12 @@
+         memcpy(rsp, dd, 18);
+         n = 18;
+     } else if (rt == 0x80 && rq == 6 && (val >> 8) == 2) {
++#if FELUCCA_USB_HOST_MSC
++        if (d == &dev[STICK] && sk.cfg_refuse) {        /* (flutter) refused, then answered when asked again */
++            sk.cfg_refuse--;
++            return 0;
++        }
++#endif
+         memcpy(rsp, d->cfgd, d->cfglen);
+         n = d->cfglen;
+     } else if (rt == 0x80 && rq == 6 && (val >> 8) == 3 && str_on) {   /* strings: languages, then iProduct (2) */
+@@ -172,6 +460,10 @@
+     } else if (rt == 0x00 && rq == 9) {
+         d->cfg = (uint8_t)val;
+         d->seen_set_cfg++;
++#if FELUCCA_USB_HOST_MSC
++        if (d == &dev[STICK])
++            sk_reset();                                 /* (flutter) */
++#endif
+     } else if (rt == 0x01 && rq == 11) {
+         d->alt = (uint8_t)val;
+         d->seen_set_if++;
+@@ -188,6 +480,10 @@
+                 dev[c].in_default = 1;
+                 dflt = &dev[c];
+             }
++#if FELUCCA_USB_HOST_MSC
++            if (c == STICK)
++                sk_reset();                             /* (flutter) */
++#endif
+         }
+     } else if (rt == 0x23 && rq == 1 && d->ports) {
+         if (val == 16)
+@@ -202,6 +498,23 @@
+         rsp[2] = d->port_chg[idx];
+         rsp[3] = 0;
+         n = 4;
++#if FELUCCA_USB_HOST_MSC
++    } else if (d == &dev[STICK] && rt == 0xA1 && rq == 0xFE) {   /* (flutter) GET MAX LUN */
++        if (sk.lun_stall)
++            return 0;
++        rsp[0] = 0;
++        n = 1;
++    } else if (d == &dev[STICK] && rt == 0x21 && rq == 0xFF) {   /* Bulk-Only Mass Storage Reset: halts and toggles kept */
++        sk.resets++;
++        sk.state = SK_CBW;
++        sk.busy_left = 0;
++    } else if (d == &dev[STICK] && rt == 0x02 && rq == 1 && val == 0 && (idx == 0x81 || idx == 0x02)) {
++        sk.clears++;                                    /* CLEAR_FEATURE(ENDPOINT_HALT): its toggle back to DATA0 */
++        if (idx == 0x81)
++            sk.halt_in = sk.d_in = 0;
++        else
++            sk.halt_out = sk.d_out = 0;
++#endif
+     } else {
+         return 0;
+     }
+@@ -278,6 +591,12 @@
+         }
+     } else if (index_reg == 1 && r == 17) {
+         if (v & 0x40u) tx_toggle_clears++;
++#if FELUCCA_USB_HOST_MSC
++        if (sk_here()) {
++            sk_tx(v);                                   /* (flutter) the stick's bulk OUT */
++            return;
++        }
++#endif
+         regs[1][17] = v & 1u ? 3u : 0u;               /* TXPKTRDY/FIFONotEmpty until an explicit ACK */
+     } else if (index_reg == 1 && r == 20) {
+         if (v == 0x20) {
+@@ -291,6 +610,10 @@
+         } else {
+             regs[1][20] = (uint8_t)v;
+         }
++#if FELUCCA_USB_HOST_MSC
++    } else if (index_reg == 2 && r == 20 && sk_here()) {
++        sk_rx(v);                                       /* (flutter) the stick's bulk IN */
++#endif
+     } else {
+         regs[index_reg][r] = (uint8_t)v;
+     }
+@@ -302,6 +625,13 @@
+     uint32_t r = last_read;
+     if (r == 15)
+         return devctl_ls ? 0x20u : 0x40u;
++#if FELUCCA_USB_HOST_MSC
++    if (r == 12 || r == 13)                             /* (flutter) the frame number: going out once the bus has had
++                                                         * more than sof_after resets (as the FM-1's first session) */
++        return root_resets > sof_after ? (r == 12 ? (uint8_t)++frame_n : 0u) : 0u;
++    if (index_reg == 1 && r == 17)
++        sk_tx_poll();                                   /* (flutter) */
++#endif
+     return r < 16 ? common[r] : regs[index_reg][r];
+ }
+ static void mock_enable(uint32_t eps) { (void)eps; }
+@@ -340,6 +670,7 @@
+ #define fm1_usb_line mock_line
+ #define fm1_usb_sof_take mock_zero
+ #define fm1_wdt_feed() (fm1_ms++)                       /* the host code's waits run on this clock */
++#define UD_CON0() 0u                                    /* (flutter) the stick's trace: CON0 is not modelled */
+ #define RING_PUBLISH() ((void)0)
+ #ifndef TEST_UAC
+ #define TEST_UAC 0
+@@ -655,6 +986,7 @@
+     devices_init();
+     root = which;
+     bus_dead = devctl_ls = ep0_timeout = 0;
++    sof_after = 0;
+     slow_until = 0;
+     memset(common, 0, sizeof common);
+     memset(regs, 0, sizeof regs);
+@@ -1235,23 +1567,397 @@
+     puts("USB host: mode API, audio/CDC stop, link generation, retry exclusion and detach: OK");
+ }
+ 
++#if FELUCCA_USB_HOST_MSC
++/* ------------------------------------------------ (flutter) the stick --- */
++static void test_parse_msc(void)
++{
++    uh_msc_t s;
++    uint8_t d[32];
++    assert(uh_parse_msc(stick_cfg, 32, &s) && s.cfg == 1 && s.iface == 0 && s.in_ep == 1 && s.out_ep == 2 &&
++           s.in_mps == 64 && s.out_mps == 64);
++    assert(!uh_parse_msc(kbd_cfg, kbd_cfg_len, &s) && !uh_parse_msc(hub_cfg, 25, &s));
++    assert(!uh_parse_msc(stick_cfg, 25, &s));           /* cut after the IN endpoint */
++    memcpy(d, stick_cfg, 32);
++    d[22] = 0, d[23] = 2, d[29] = 0, d[30] = 2;         /* high-speed bulk 512 at full speed: taken as 64 */
++    assert(uh_parse_msc(d, 32, &s) && s.in_mps == 64 && s.out_mps == 64);
++    d[16] = 0;                                          /* CBI, not bulk-only */
++    assert(!uh_parse_msc(d, 32, &s));
++    d[16] = 0x50, d[15] = 2;                            /* ATAPI, not SCSI */
++    assert(!uh_parse_msc(d, 32, &s));
++    d[15] = 6, d[21] = 3;                               /* an interrupt IN */
++    assert(!uh_parse_msc(d, 32, &s));
++    puts("USB host (flutter): a stick's interface and bulk endpoints found, others not: OK");
++}
++
++static int drive_up(void)                               /* the main loop until a stick is ready, or refused */
++{
++    for (int k = 0; k < 600 && !usb_host_drive() && uh.msg != UH_MSG_NODRIVE; k++) {
++        fm1_ms += 20;
++        usb_host_task(fm1_ms);
++    }
++    return (int)usb_host_drive();
++}
++
++static void drive_tasks(int n)                          /* the main loop between commands */
++{
++    while (n--) {
++        fm1_ms += 20;
++        usb_host_task(fm1_ms);
++    }
++}
++
++static void drive_off(void)
++{
++    usb_host_switch(0);
++    usb_host_task(fm1_ms);
++    assert(!uh.on && !ud.on && !usb_host_drive() && uh.msg == UH_MSG_OFF);
++    uh.msg = 0;
++}
++
++/* A stick, direct or on the hub's port 1: started (not ready at first), named, sized; written and
++ * read in whole sectors from buffers aligned or not, in commands of UD_MAX_N; a unit attention, a stalled read, a phase
++ * error and a CSW of another tag each recovered from, the toggles in step; a write held back waited for, one held back
++ * too long given up; pulled out between commands and during one (direct), or from the hub's port; back again */
++static void test_stick(int via_hub)
++{
++    static uint8_t w[300 * 512 + 8] __attribute__((aligned(4))), rd[300 * 512 + 8] __attribute__((aligned(4)));
++    uint32_t c[6], i, t, to, cmds, resets, clears;
++    uint8_t *wu = w + 1;                                /* (unaligned) */
++    connect(via_hub ? HUB : STICK);
++    sk_init(600, 512);
++    sk.not_ready = 3;
++    sk.lun_stall = 1;                                   /* (GET MAX LUN, were it asked: refused) */
++    host_on();
++    assert(drive_up() && uh.msg == UH_MSG_DRIVE && !uh.run);
++    uh.msg = 0;
++    assert(usb_drive_sectors() == 600 && !strcmp(usb_drive_name(), "TEST STIK 2.0") && !sk.not_ready);
++    assert(dev[STICK].cfg == 1 && uh.dev == dev[STICK].addr && dev[STICK].addr == (via_hub ? 2 : 1) &&
++           ud.port == (via_hub ? 1u : 0u));
++    assert(regs[1][24] == 0x22 && regs[2][26] == 0x21 && regs[1][16] == 0xFF && regs[2][19] == 0xFF);
++
++    for (i = 0; i < 300u * 512u; i++)
++        wu[i] = (uint8_t)(i * 13u + (i >> 9) + 5u);
++    cmds = sk.cbws;
++    assert(usb_drive_write(10, wu, 300) == 0);
++    assert(sk.cbws == cmds + 3u && !memcmp(sk.disk + 10 * 512, wu, 300 * 512));   /* 128 + 128 + 44 */
++    assert(usb_drive_read(10, rd, 300) == 0 && !memcmp(rd, wu, 300 * 512));
++    assert(usb_drive_read(11, rd + 3, 7) == 0 && !memcmp(rd + 3, sk.disk + 11 * 512, 7 * 512));
++    assert(usb_drive_read(599, rd, 1) == 0 && !memcmp(rd, sk.disk + 599 * 512, 512));
++    assert(usb_drive_read(599, rd, 2) == UD_E_RANGE && usb_drive_write(0, wu, 601) == UD_E_RANGE);
++    for (i = 0; i < 12u; i++) {                         /* the main loop between commands (on the hub: its port polled) */
++        drive_tasks(1);
++        assert(usb_drive_read(10 + i, rd, 1) == 0 && !memcmp(rd, wu + i * 512, 512));
++    }
++    assert(usb_host_drive() && !uh.msg);
++
++    usb_drive_counts(c);
++    t = c[1];
++    sk.ua = 1;                                          /* a unit attention: its sense read, the command again */
++    assert(usb_drive_read(10, rd, 4) == 0 && !memcmp(rd, wu, 4 * 512));
++    usb_drive_counts(c);
++    assert(c[1] == t + 1u && c[5] == 0x062800u);
++    clears = sk.clears;
++    sk.stall_read = 1;                                  /* a read's data stage stalled: the halt cleared, again */
++    assert(usb_drive_read(10, rd, 130) == 0 && !memcmp(rd, wu, 130 * 512) && sk.clears == clears + 1u);
++    usb_drive_counts(c);
++    assert(c[5] == 0x031100u);
++    resets = sk.resets;
++    sk.phase = 1;                                       /* a phase error: reset recovery (both halts cleared), again */
++    assert(usb_drive_read(20, rd, 3) == 0 && !memcmp(rd, wu + 10 * 512, 3 * 512) && sk.resets == resets + 1u);
++    sk.bad_tag = 1;                                     /* a CSW of another command: the same */
++    assert(usb_drive_write(20, wu + 10 * 512, 3) == 0 && sk.resets == resets + 2u && sk.clears == clears + 5u);
++
++    usb_drive_counts(c);
++    to = c[4];
++    sk.busy = 1200;                                     /* each write's first packet held back 1.2 s: waited for */
++    t = fm1_ms;
++    assert(usb_drive_write(400, wu, 200) == 0 && !memcmp(sk.disk + 400 * 512, wu, 200 * 512));
++    assert(fm1_ms - t >= 2u * 1199u);                   /* (two commands, each held 1200 reads of TXCSR1, 1 ms apart) */
++    sk.busy = 4000;                                     /* past UD_DATA_MS: timed out, recovered, again, given up */
++    assert(usb_drive_write(400, wu + 512, 1) == UD_E_IO && usb_host_drive());
++    usb_drive_counts(c);
++    assert(c[4] == to + 2u);
++    sk.busy = 0;
++    assert(usb_drive_write(400, wu + 512, 1) == 0 && usb_drive_read(400, rd, 1) == 0 && !memcmp(rd, wu + 512, 512));
++    assert(!sk.tog_errs && !sk.proto_errs);
++
++    if (!via_hub) {
++        line_state = 0;                                 /* pulled out between commands: 100 ms of a quiet line */
++        drive_tasks(4);
++        assert(usb_host_drive() && !uh.msg);
++        drive_tasks(1);
++        assert(uh.msg == UH_MSG_LOST && !usb_host_drive() && usb_drive_read(0, rd, 1) == UD_E_STATE);
++        uh.msg = 0;
++        drive_tasks(50);
++        assert(!uh.msg && !ud.on);
++        bus_reset();
++        line_state = 2;                                 /* back: the same disk */
++        assert(drive_up() && uh.msg == UH_MSG_DRIVE);
++        uh.msg = 0;
++        assert(usb_drive_read(10, rd, 300) == 0 && !memcmp(rd, sk.disk + 10 * 512, 300 * 512));
++        bus_dead = 1;                                   /* pulled out during a command: refused at once, then LOST */
++        line_state = 0;
++        t = fm1_ms;
++        assert(usb_drive_read(0, rd, 1) == UD_E_GONE && fm1_ms - t < 2000u && !usb_host_drive());
++        drive_tasks(1);
++        assert(uh.msg == UH_MSG_LOST && !ud.on);
++        uh.msg = 0;
++        bus_dead = 0;
++        bus_reset();
++        line_state = 2;
++        assert(drive_up() && uh.msg == UH_MSG_DRIVE);
++        uh.msg = 0;
++    } else {
++        dev[HUB].port_dev[1] = 0;                       /* pulled from the hub's port: seen within 100 ms */
++        dev[HUB].port_en[1] = 0;
++        dev[HUB].port_chg[1] |= 1;
++        drive_tasks(6);
++        assert(uh.msg == UH_MSG_LOST && !usb_host_drive());
++        uh.msg = 0;
++        assert(enumerate() && uh.msg == UH_MSG_MIDI);   /* the hub found again, and the keyboard on its port 3 */
++        uh.msg = 0;
++    }
++    assert(!sk.tog_errs && !sk.proto_errs);
++    drive_off();
++    printf("USB host (flutter): stick %s: started, read and written, recovered (attention, stall, phase, tag, busy), "
++           "unplugged, back: OK\n", via_hub ? "behind a hub" : "direct");
++}
++
++static uint32_t ev_at(const uint32_t *ev, uint32_t n, uint32_t op)   /* the trace's first event of op (n: none) */
++{
++    uint32_t i;
++    for (i = 0; i < n && ev[2 * i] >> 24 != op; i++)
++        ;
++    return i;
++}
++
++/* Sticks not taken: 4096-byte sectors (NO DRIVE once, quiet until unplugged, then a good one taken), one never ready
++ * (given up after 5 s), one that NAKs everything (INQUIRY twice in each of the two ways, each recovered from, the
++ * stick found again for each; given up in bounded time, then quiet) */
++static void test_stick_refused(void)
++{
++    const uint32_t *ev;
++    uint32_t t, i, n, f;
++    connect(STICK);
++    sk_init(600, 4096);
++    host_on();
++    assert(!drive_up() && uh.msg == UH_MSG_NODRIVE && !ud.on && !uh.run);
++    n = usb_drive_trace(&ev);
++    assert(n && ev[2 * n - 2] >> 16 == (0xFF00u | UD_WHY_SIZE) && (ev[2 * n - 1] & 0xFFFFu) == 4096u);
++    uh.msg = 0;
++    drive_tasks(400);
++    assert(!uh.msg && !usb_host_drive() && dev[STICK].seen_probe == 1 && root_resets == 1);
++    line_state = 0;
++    drive_tasks(5);
++    sk.block = 512;
++    line_state = 2;
++    assert(drive_up() && uh.msg == UH_MSG_DRIVE && root_resets == 2);
++    uh.msg = 0;
++    drive_off();
++
++    connect(STICK);
++    sk_init(600, 512);
++    sk.not_ready = 1000;
++    host_on();
++    t = fm1_ms;
++    assert(!drive_up() && uh.msg == UH_MSG_NODRIVE && fm1_ms - t < 8000u);
++    uh.msg = 0;
++    usb_host_switch(0);
++    usb_host_task(fm1_ms);
++    uh.msg = 0;
++
++    connect(STICK);
++    sk_init(600, 512);
++    sk.nak = 1;
++    host_on();
++    for (i = 0; i < 2u; i++) {
++        t = fm1_ms;
++        assert(!drive_up() && uh.msg == UH_MSG_NODRIVE && sk.resets == 2u * (i + 1u) && fm1_ms - t < 8000u);
++        n = usb_drive_trace(&ev);
++        f = ev_at(ev, n, 0xF0u);
++        assert(f < n && ev[0] >> 24 == 0xF8u && ev[2] >> 24 == 0xE0u && (ev[2 * f] >> 16 & 0xFFu) == i &&
++               ev[2 * n - 2] >> 16 == (0xFF00u | UD_WHY_INQ | (i < 1u ? 0x80u : 0u)));
++        uh.msg = 0;
++    }
++    drive_tasks(400);
++    assert(!uh.msg && sk.resets == 4u);
++    usb_host_switch(0);
++    usb_host_task(fm1_ms);
++    uh.msg = 0;
++    puts("USB host (flutter): sticks refused (4096-byte sectors, never ready, hung in every way), in bounded time: OK");
++}
++
++/* The start's ways and its trace: a stick whose first start hangs refused the first, slow way (its trace: the stick,
++ * its interface, SET_CONFIGURATION, the start, no GET MAX LUN, INQUIRY's CBW timed out with the registers, the
++ * recovery, the end: another way next, a second's settle in it), then found again and started the second at once;
++ * read and written as any other; the first way again after the switch */
++static void test_stick_ways(void)
++{
++    const uint32_t *ev;
++    uint32_t n, i, f, snap = 0, rec = 0;
++    uint8_t rd[512] __attribute__((aligned(4)));
++    connect(STICK);
++    sk_init(600, 512);
++    sk.hang_once = 1;
++    host_on();
++    assert(!drive_up() && uh.msg == UH_MSG_NODRIVE);
++    n = usb_drive_trace(&ev);
++    f = ev_at(ev, n, 0xF0u);                            /* the probe's: from the bus reset (its bus first) */
++    assert(ev[0] >> 16 == 0xF800u && ev[2] >> 16 == 0xE000u && (ev[2] >> 8 & 0xFFu) == 8u && ev[3] >> 16 == 8u &&
++           ev[4] >> 24 == 0xE1u);                       /* (EP0: 8) */
++    i = ev_at(ev, n, 0xE3u);
++    assert(i < f && (ev[2 * i] & 0xFFu) == 8u && ev[2 * i + 1] == (0x0650u << 16 | 0x0102u));   /* (class 8, SCSI, BOT) */
++    assert(ev_at(ev, n, 0xE4u) + 1u == f && (ev[2 * f - 2] >> 8 & 0xFFu) == 0u);   /* SET_CONFIGURATION, then the start */
++    assert(n >= f + 5u && ev[2 * f] >> 16 == 0xF000u && (ev[2 * f] & 0xFFu) == 0x12u && (ev[2 * f + 1] & 0xFFFFu) == 0x0100u);
++    assert(ev[2 * f + 2] >> 24 == 0xF1u);
++    for (i = 0; i < n; i++) {
++        uint32_t op = ev[2 * i] >> 24, st = ev[2 * i] >> 16 & 0xFFu;
++        snap += op == 0xFCu && st == 1u && (ev[2 * i] >> 8 & 0x01u);   /* (TXCSR1: the CBW held) */
++        rec += op == 0xFDu && st == 0u;
++        assert(op != 0xFEu);                            /* (no GET MAX LUN) */
++        assert(op != 0x12u || st == 1u);                /* (each INQUIRY's CBW never taken) */
++    }
++    assert(snap == 1 && rec == 2 && ev[2 * n - 2] >> 16 == (0xFF00u | 0x80u | UD_WHY_INQ) && ev[2 * n - 1] >> 16 >= 1000u);
++    uh.msg = 0;
++    assert(drive_up() && uh.msg == UH_MSG_DRIVE && ud_way == 1);
++    uh.msg = 0;
++    n = usb_drive_trace(&ev);
++    f = ev_at(ev, n, 0xF0u);
++    i = ev_at(ev, n, 0x12u);
++    assert(f < i && i < n && ev[2 * f] >> 16 == 0xF001u && ev[2 * n - 2] >> 16 == 0xFF00u);
++    assert(ev[2 * n - 1] >> 16 < 1000u);                /* (at once: 100 ms's settle) */
++    for (i = 0; i < n; i++)
++        assert(ev[2 * i] >> 24 != 0xFEu);
++    assert(usb_drive_write(5, sk.disk + 7 * 512, 1) == 0 && usb_drive_read(5, rd, 1) == 0 &&
++           !memcmp(rd, sk.disk + 7 * 512, 512) && !sk.tog_errs && !sk.proto_errs);
++    drive_off();
++    assert(ud_way == 0);
++    puts("USB host (flutter): a stick only the second way starts: found again, started, traced: OK");
++}
++
++/* A stick that answered and then refused a request (its configuration descriptor), as the FM-1's first stick did: reset
++ * and asked again, not left as "not a stick"; its trace has the bus after the first reset and at the failure */
++static void test_stick_asked_again(void)
++{
++    const uint32_t *ev;
++    uint32_t n, resets;
++    connect(STICK);
++    sk_init(600, 512);
++    sk.cfg_refuse = 1;
++    resets = root_resets;
++    host_on();
++    assert(drive_up() && uh.msg == UH_MSG_DRIVE && root_resets == resets + 2u && !sk.cfg_refuse);
++    uh.msg = 0;
++    n = usb_drive_trace(&ev);
++    assert(n && ev[0] >> 16 == 0xF800u && ev[2] >> 24 == 0xE0u && ev[2 * n - 2] >> 16 == 0xFF00u);
++    drive_off();
++
++    connect(STICK);                                     /* refused every time: given up within the root's tries */
++    sk_init(600, 512);
++    sk.cfg_refuse = 100;
++    resets = root_resets;
++    host_on();
++    drive_tasks(200);
++    assert(!usb_host_drive() && uh.msg == UH_MSG_NOMIDI && root_resets - resets == UH_ROOT_TRIES);
++    uh.msg = 0;
++    drive_tasks(100);
++    assert(!uh.msg && root_resets - resets == UH_ROOT_TRIES);   /* (then quiet until unplugged) */
++    usb_host_switch(0);
++    usb_host_task(fm1_ms);
++    uh.msg = 0;
++
++    connect(STICK);                                     /* no frames after the first two resets: not asked until */
++    sk_init(600, 512);
++    sof_after = 2;
++    host_on();
++    assert(drive_up() && uh.msg == UH_MSG_DRIVE && root_resets == 3u && dev[STICK].seen_probe == 1u);
++    uh.msg = 0;
++    n = usb_drive_trace(&ev);
++    assert(n > 4u && ev[0] >> 16 == 0xF800u && (ev[0] & 0xFFu) == 0u && ev[2] >> 16 == 0xF800u &&
++           (ev[2] & 0xFFu) == 0u && ev[4] >> 16 == 0xF800u && (ev[4] & 0xFFu) && ev[6] >> 24 == 0xE0u);
++    drive_off();
++    puts("USB host (flutter): a stick that refused a request once it answered: reset, asked again, started; "
++         "none asked before the bus's frames go out: OK");
++}
++
++/* A started stick's first failure, traced (the start's trace kept until then): a hung stick's READ timed out twice,
++ * each recovered from (the registers at the first), refused; then pulled out, gone: why, and the line's state */
++static void test_stick_failure(void)
++{
++    const uint32_t *ev;
++    uint32_t n, i, cmds, rd_n = 0, rec = 0;
++    uint8_t rd[512] __attribute__((aligned(4)));
++    connect(STICK);
++    sk_init(600, 512);
++    host_on();
++    assert(drive_up() && uh.msg == UH_MSG_DRIVE);
++    uh.msg = 0;
++    n = usb_drive_trace(&ev);
++    assert(n && ev[2 * n - 2] >> 16 == 0xFF00u);        /* (the start's, still) */
++    assert(usb_drive_read(3, rd, 1) == 0);
++    drive_tasks(100);                                   /* (2 s) */
++    assert(usb_drive_trace(&ev) == n);
++    cmds = ud.cmds;
++    sk.nak = 1;
++    assert(usb_drive_read(3, rd, 1) == UD_E_IO && usb_host_drive());
++    n = usb_drive_trace(&ev);
++    assert(n >= 5u && n < UD_FT && ev[0] >> 24 == 0xF9u && (ev[1] >> 16) >= 2u && (ev[1] & 0xFFFFu) == cmds + 1u);   /* (the failing one's number) */
++    assert(ev[2] >> 24 == 0xFCu && (ev[2] >> 16 & 0xFFu) == 1u && ev[4] >> 24 == 0xFBu && ev[6] >> 16 == 0xF801u);
++                                                        /* (the CBW's pipe, EP1; then the bus) */
++    for (i = 0; i < n; i++) {
++        rd_n += ev[2 * i] >> 24 == 0x28u && (ev[2 * i] >> 16 & 0xFFu) == 1u;
++        rec += ev[2 * i] >> 24 == 0xFDu && !(ev[2 * i] >> 16 & 0xFFu);
++        assert(ev[2 * i] >> 24 != 0xFCu || i == 1u);    /* (the registers once) */
++    }
++    assert(rd_n == 2u && rec == 2u);
++    line_state = 0;                                     /* pulled out: gone, and why */
++    drive_tasks(5);
++    assert(uh.msg == UH_MSG_LOST && !usb_host_drive());
++    assert(usb_drive_trace(&ev) == n + 2u && ev[2 * n] >> 16 == 0xF803u && ev[2 * n + 2] >> 16 == 0xFA01u &&
++           (ev[2 * n + 2] & 0xFFu) == dev[STICK].addr && (ev[2 * n + 3] & 0xFFFFu) == 0u);
++    uh.msg = 0;
++    usb_host_switch(0);
++    usb_host_task(fm1_ms);
++    uh.msg = 0;
++    puts("USB host (flutter): a started stick's first failure traced (the registers, the recovery, gone and why): OK");
++}
++#endif
++
+ int main(void)
+ {
+     devices_init();
+     test_parse();
+     test_device_mode_untouched();
+     test_keyboard(0);
++#if !FELUCCA_USB_HOST_MSC                               /* (flutter) these find the stick (alone, or on the hub's
++                                                         * port 1) refused: with the option it is taken */
+     test_keyboard(1);
++#endif
+     test_raw();
++#if !FELUCCA_USB_HOST_MSC
+     test_no_midi();
+     test_idle_hub(0);
+     test_idle_hub(1);
++#endif
+     test_failed_probe();
+     test_slow_device();
++#if !FELUCCA_USB_HOST_MSC
+     test_hub_synth_unplug();
++#endif
+     test_host_output(0);
++#if !FELUCCA_USB_HOST_MSC
+     test_host_output(1);
++#endif
+     test_endpoint_selection();
++#if FELUCCA_USB_HOST_MSC
++    test_parse_msc();                                   /* (flutter) */
++    test_stick(0);
++    test_stick(1);
++    test_stick_refused();
++    test_stick_ways();
++    test_stick_asked_again();
++    test_stick_failure();
++#endif
+ #if FELUCCA_USB_HOST_NAME
+     test_name();                                        /* (before the lifecycle test, which detaches) */
+ #endif

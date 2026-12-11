@@ -1,0 +1,14 @@
+build/
+*.o
+*.bin
+*.fwsc
+*.elf
+*.map
+*.wav
+__pycache__/
+.vscode/
+.DS_Store
+platform/
+
+# your own audio, made into a flash build's loops (tools/make_loops.py)
+local/

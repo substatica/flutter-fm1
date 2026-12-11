@@ -1,0 +1,131 @@
+# flutter
+
+**Experimental Tape Machine** for the M-VAVE FM-1, with its loops on a USB stick.
+
+**Status: beta, in early development.** Every build and release is a beta for now (releases are named `X.Y-beta`,
+and the boot screen says BETA): expect changes and rough edges. The tape engine and its effects run and are tested on
+a computer. A first build for the FM-1 plays up to sixteen loops kept in the firmware, any of them on any of the four
+tapes, to try the sound, the controls and the screen. Its USB PORT setting tests a USB stick (below).
+Next comes the USB drive ([milestones](docs/DESIGN.md#9-milestones)).
+
+## The idea
+
+- **Four tape decks**, each running a loop of its own length, so they drift against each other as Eno's tape loops
+  did.
+- **Tape on a USB stick.** The loops are played from and recorded onto a stick plugged into the FM-1, so they last
+  minutes rather than seconds. They are plain WAV files that a computer can read and write.
+- **Your samples are the master tapes.** A WAV file plays straight from the stick with every deck feature. Recording
+  onto one makes a dub, a copy on the stick, so your originals are never changed.
+- **Each deck has its own motor:** any speed, forwards or backwards, tape stops and spin-ups, and three tape speeds
+  (15, 7½ and 3¾ ips).
+- **Sound on sound:** overdub and punch in at any speed, from the FM-1's own output: the other decks bounced onto
+  one, its echo going round. A loop can also wear as it plays, losing a little with every pass (generation loss).
+- **Record the output:** the whole mix into a WAV file on the stick, from the first PLAY to REC.
+- **Tape character:** wow, flutter, dropouts and snags, saturation, age and hiss.
+- **Effects:** a three-head tape echo, a reverb, a chorus (tape double-tracking) and a tape flanger, on sends.
+
+Where the ideas come from, including the OP-1, Frippertronics, the Space Echo, Basinski and other FM-1 firmwares:
+[docs/INSPIRATION.md](docs/INSPIRATION.md).
+
+## Playing the first build
+
+At power-on, FLUTTER and a cassette playing show for a couple of seconds; touch any control to skip it. Then the
+screen shows the four tapes as cassettes. One is selected (orange), and the controls are its:
+
+- **SELECT** picks the tape (on the settings page, a setting).
+- **SHIFT + SELECT** puts another loop on it: turn through the loops (the name shows on the cassette and the top
+  line), and the loop changes once the knob rests for about a third of a second. The tape plays on at its own speed
+  and settings, and each loop keeps its own start and end.
+- **PLAY** plays or pauses it. The PLAY light is green while it plays.
+- **PRESET** is its speed, up to ×2, and on through zero into reverse.
+- **K1–K4** turn its settings. A button brings up a page of them under the tapes (its light is on), four at a time;
+  **ALGO** scrolls to a page's next four; ticks on the right show which you're on, and its name stays on the top
+  line:
+  - **HOME:** level, speed, filter (turn left from OFF for a low-pass, right for a high-pass) and wobble (wow and
+    flutter together, from the tape's own up to seasick).
+  - **ENV**, TAPE: wow, flutter, age, saturation; ALGO goes on to damage (dropouts and snags).
+  - **FX:** the tape's sends to the echo, the reverb, the chorus and the flanger (all 0: it plays dry). ALGO goes on
+    to its filter (HOME's, here too), the echo (time, feedback, tone, wobble), the reverb (size, damping), the chorus (rate, depth), then the
+    flanger (rate, depth, feedback); those are shared by all four tapes. The flanger is deepest with its send at
+    full.
+  - **EDIT:** the loop's start and end, and pan. The tapes give way to the selected tape's waveform, with the start
+    and end marked on it and the tape outside them faded; while you turn the start or end it zooms in round it.
+    Moving the start sends the tape there.
+- **The keys:** the lowest and the highest, F3 and G5, are both **SHIFT** (either one, so either hand has it). Then each tape has five keys in a row: live button 1, a select key,
+  live button 2, a select key, live button 3. Left to right the groups are tapes 1, 3, 2 and 4, so each half of the
+  keyboard is a column of the screen, top tape first, and the top tapes have their live buttons on black keys, the
+  bottom ones on white. Tape 1 is F♯3 to A♯3 (the live buttons on the black keys, G and A select it), tape 3 is C4
+  to E4 (the live buttons on C, D and E; C♯ and D♯ select it), tape 2 is F♯4 to A♯4, and tape 4 is C5 to E5.
+  - **The live buttons** are set on the settings page (below); at first they are PLAY, DRAG and MUTE.
+    - **PLAY** plays the tape, or pauses it (it stays where it is).
+    - **MUTE** silences it (and its sends to the effects) while it plays on; press again to bring it back. A muted
+      tape shows MUTE in red under its cassette.
+    - **DRAG**, held, slows the tape like a finger on the reel: a touch dips the pitch, a long hold drags it to a
+      halt, and let go it comes back up to its speed.
+    - **PUSH**, held, speeds it up toward twice.
+    - **REVERSE** turns the tape round at the same speed; press again to turn it back.
+    - **THROW**, held, sends all of it into the echo.
+    - **DAMAGE**, held, gives it all the dropouts and snags it can take.
+  - Every tape's three glow at half brightness, and the selected tape's are fully lit. The ones engaged (playing,
+    muted, reversed, held) flash, on every tape: the selected tape's between full and half, the others' between half
+    and off.
+- **SHIFT** (both keys) glows at half brightness, and lights while either is held. Hold it and the controls act on all four tapes (every
+  cassette turns orange): PLAY plays them all if none is playing, or pauses them all; PRESET and the dials move
+  every tape's setting by the same step. The tapes' keys aren't affected: each always acts on its own tape.
+- **GLO** opens the settings page; GLO again, or a page button, goes back (and saves the settings, which a power-off
+  keeps). SELECT picks a setting (the page scrolls) and K1 changes it: the three live buttons, how hard DRAG and PUSH
+  pull, the motor's glide (how long playing, pausing and speed changes take), PRESET's step (0.01 to 0.10), WAV
+  LOOPS, CHANGE TAPE, the accent colour (orange, amber, red, pink, violet, blue, cyan or green), and USB PORT.
+  - **WAV LOOPS** (on at first): a tape starts on its WAV's own loop points, if the WAV has them (a `smpl` chunk,
+    as samplers and loop editors write). Off, it starts on the whole tape. Tapes load as the FM-1 starts, so a
+    change shows at the next start.
+  - **CHANGE TAPE**: AT ONCE (the default), SHIFT + SELECT changes the loop as the knob rests. AT LOOP, a playing
+    tape finishes its loop first (CUED shows under the cassette until it comes round); turning back to the loop
+    playing calls the change off.
+  - **USB PORT**, a test for now: COMPUTER at every start. STICK makes the port a host for a USB stick (FAT32, on a
+    powered OTG cable: see Hardware). The FM-1 finds the stick, lists its `/LOOPS` folder and measures its speed,
+    and the row shows the result ("R 612 W 405 KB/S"). The test writes a 1 MiB file, `FLUTTER.TMP`, reads it back
+    and deletes it; nothing else on the stick is written. On STICK, a computer can't see the FM-1 (to update it, or
+    for its log). Turn the row back to COMPUTER, then `python tools/flutter_log.py` shows what happened (switch
+    the FM-1 off first and the test's log is lost).
+- **SAVE held a second** saves the debug log.
+
+B3, F4, B4, F5 and F♯5 aren't used yet.
+
+## Hardware (planned)
+
+- A USB stick formatted FAT32 (exFAT, as larger sticks come, is planned).
+- **A USB-C OTG Y cable with a charging input, with a charger plugged in. The FM-1 does not power its USB port**,
+  so a stick plugged straight in gets no power. A powered USB hub may work too, but not every hub does.
+
+## For developers
+
+- The design, its decisions and the open questions: [docs/DESIGN.md](docs/DESIGN.md).
+- Sources and licences: [docs/SOURCES.md](docs/SOURCES.md).
+- Engine tests (Linux or WSL, any C compiler; ASan and UBSan when available):
+
+  ```sh
+  sh tests/run_tests.sh
+  ```
+
+- Hear the engine: `build/tests/render IN.wav OUT.wav name=value ...` (see DESIGN §8).
+- The firmware (Linux x86-64 or WSL, with JieLi's toolchain; see the script):
+
+  ```sh
+  python tools/make_loops.py --total 64 a.wav b.wav    # the built-in loops (up to 16, 64 s shared among them),
+                                                       # from your own WAVs (and their loop points), into local/
+  sh tools/build.sh                                    # app/build/flutter.fwsc
+  sh tools/build.sh --host                             # the host simulator (DESIGN §8.1)
+  python platform/fm1-base/tools/fm1_install.py app/build/flutter.fwsc   # needs mido and python-rtmidi
+  ```
+
+- **The debug log** (DESIGN §8.2): with the FM-1 on USB, `python tools/flutter_log.py` prints the log, follows it
+  and keeps a copy in `local/logs/` (needs pyserial). Type `help` for its commands.
+- The platform: `sh tools/fetch_platform.sh` fetches the pinned fm1-base and felucca-bsp into `platform/`.
+
+## Licence
+
+GPL-3.0-only ([LICENSE](LICENSE)). `app/dsp/reverb.c` is Mutable Instruments Clouds' reverb (MIT, Emilie Gillet), as
+ported by [murmur](https://github.com/substatica/murmur-fm1). It is built on
+[fm1-base](https://github.com/charlesvestal/fm1-base) and [felucca-bsp](https://github.com/hugelton/felucca-bsp)
+(MPL-2.0). Not affiliated with M-VAVE or Teenage Engineering.

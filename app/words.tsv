@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# flutter's words for a screen reader (fm1-reader): the text on the screen <TAB> what to say.
+# url: https://substatica.github.io/flutter-fm1/words/
+FLUTTER	flutter
+DECKS	decks
+ENV	tape
+FX	effects
+MIX	mix

@@ -1,0 +1,2085 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 flutter contributors */
+/* flutter, the flash build (docs/DESIGN.md §9, M0): the tape engine (app/dsp) on loops kept in the firmware
+ * (tools/make_loops.py: IMA ADPCM pages, decoded as the decks reach them, so the engine streams them as it will a
+ * USB stick's), the cassette screen, and the debug log (dbg.c). No recording: there is no input yet, and the loops
+ * are masters. The loops are the rack: up to 16 tapes, the four decks taking any of them, on the fly.
+ *
+ * Controls (docs/DESIGN.md §6): one tape is selected, and the controls are its. SELECT turns to the tape (as do two
+ * keys a tape; on the settings page, to a setting), and SHIFT + SELECT turns its deck through the rack (the tape
+ * changes as the knob rests: change_tape); PLAY plays or pauses it (the motor glides); PRESET is its speed,
+ * through 0 into reverse; a button brings up a page of options under the tapes for K1-K4, in sets of four that ALGO
+ * scrolls (ticks on the right; the set's name stays on the top line): HOME (level, speed, filter, wobble), ENV's
+ * TAPE (wow, flutter, age, saturation; damage), FX (its sends to the echo, the reverb, the chorus and the flanger;
+ * its filter again; then the effects' own, all four tapes share: the echo's time, feedback, tone and wobble; the
+ * reverb's size and damping; the chorus's rate and depth; the flanger's rate, depth and feedback), EDIT (the loop's
+ * start and end, on the tape's waveform in place of the cassettes, zoomed in as they turn; pan). The keys: SHIFT on
+ * F3 and on G5 (the lowest and the highest, so either hand has one), then each tape's three live buttons (each a
+ * setting: PLAY, MUTE, DRAG, PUSH, REVERSE, THROW or DAMAGE; PLAY, DRAG and MUTE at first) and two keys selecting it
+ * (input()). GLO opens the settings page (draw_cfg), kept in the store. SHIFT held: PLAY plays every tape (none was
+ * playing) or pauses them all, and PRESET and the dials move every tape's value the same (the tapes' keys stay their
+ * own). SAVE held a second saves the debug log.
+ *
+ * Part of the unity build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in
+ * scope. */
+#include "fastmath.h"
+#include "dsp/tape.h"
+#include "dsp/adpcm.h"
+#include "dbg.c"
+
+/* ------------------------------------------------------------------------------------------- the loops --- */
+typedef struct {
+    const char *name;                           /* the cassette's label */
+    const char *src;                            /* the file it came from */
+    uint32_t len;                               /* samples */
+    uint32_t off;                               /* its first page in FL_DATA */
+    uint32_t at_ms;                             /* where in the file it starts */
+} fl_loop_t;
+#if defined(FL_LOOPS_FILE)                      /* (another set, a test's: -DFL_LOOPS_FILE='"path/loops.h"') */
+#include FL_LOOPS_FILE
+#elif __has_include("../local/loops.h")
+#include "../local/loops.h"
+#else                                           /* (no loops made: four empty decks) */
+#define FL_LOOP_RATE 22050u
+#define FL_NLOOPS 0u
+static const fl_loop_t FL_LOOPS[1] = {{"", "", 0u, 0u, 0u}};
+static const uint8_t FL_DATA[1] = {0};
+#endif
+#ifndef FL_WAV_LOOPS                            /* (made before make_loops read the WAVs' own loops, or none: none) */
+static const uint32_t FL_WAV_LOOP[TP_DECKS][2];
+#endif
+#define RACK_MAX 16u                            /* the rack: the tapes the decks take (here, the loops) */
+#if FL_NLOOPS > 16
+#error "local/loops.h: more loops than the rack holds (16)"
+#endif
+
+/* the flash as the engine's drive: loop k's page p is sectors (k + 1) * FL_LBA_GAP + p * TP_PAGE_SECTORS; a read
+ * decodes the page at once (the transfer is done by the next poll); nothing is written */
+#define FL_LBA_GAP 0x100000u
+static struct {
+    int result;
+    uint32_t pages, errors;
+    uint32_t dec_max;                           /* the longest page decode, ticks (24 a microsecond) */
+} fl;
+
+static int fl_start(void *ctx, int write, uint32_t lba, uint32_t n, void *buf)
+{
+    uint32_t k = lba / FL_LBA_GAP - 1u, off = lba % FL_LBA_GAP, t0 = plat_ticks24(), dt;
+    (void)ctx;
+    if (write)
+        return -1;
+    fl.result = -1;
+    if (k < FL_NLOOPS && n == TP_PAGE_SECTORS && off % TP_PAGE_SECTORS == 0u) {
+        uint32_t pg = off / TP_PAGE_SECTORS;
+        if (pg < (FL_LOOPS[k].len + TP_PAGE - 1u) / TP_PAGE &&
+            adpcm_page(FL_DATA + FL_LOOPS[k].off + pg * ADPCM_PAGE_BYTES, (int16_t *)buf) == 0)
+            fl.result = 1;
+    }
+    if (fl.result < 0)
+        fl.errors++;
+    fl.pages++;
+    dt = plat_ticks24() - t0;
+    if (dt > fl.dec_max)
+        fl.dec_max = dt;
+    return 0;
+}
+
+static int fl_poll(void *ctx)
+{
+    (void)ctx;
+    return fl.result;
+}
+
+static const tp_io_t fl_io = {fl_start, fl_poll, 0};
+
+static tp_tape_t fl_tape(uint32_t r)            /* the rack's tape r, where the engine's drive has it */
+{
+    tp_tape_t t = {(r + 1u) * FL_LBA_GAP, FL_LOOPS[r].len, FL_LOOP_RATE, 0};
+    return t;
+}
+
+/* the loops' waveforms (EDIT's view), every tape of the rack's: the tape in WAVE_W columns, each its loudest sample
+ * and its RMS (0 .. 255, 1/128 of full scale). Read from the flash a page a frame from the start (the main loop; the
+ * decks' first, the rest in a few seconds more), decoding as the streamer does but keeping no samples */
+#define WAVE_W 228
+static struct {
+    uint8_t pk[RACK_MAX][WAVE_W], rm[RACK_MAX][WAVE_W];
+    uint8_t top[RACK_MAX];                      /* the loudest column's peak: the view's scale */
+    uint8_t done[RACK_MAX];
+    uint16_t news;                              /* the tapes read since the screen last looked (bit r) */
+    uint32_t k, page, col, next;                /* the page to read next; the column being summed, where it ends */
+    uint32_t pk_acc, n_acc;
+    float sq_acc;
+} wave;
+
+static void wave_col(uint32_t k)                /* the column summed: kept, and the next begun */
+{
+    uint32_t c = wave.col, len = FL_LOOPS[k].len;
+    if (c < WAVE_W) {
+        float rms = wave.n_acc ? fm_sqrtf(wave.sq_acc / (float)wave.n_acc) : 0.0f;
+        wave.pk[k][c] = (uint8_t)(wave.pk_acc >> 7 > 255u ? 255u : wave.pk_acc >> 7);
+        wave.rm[k][c] = (uint8_t)fm_minf(rms * (1.0f / 128.0f), 255.0f);
+        if (wave.pk[k][c] > wave.top[k])
+            wave.top[k] = wave.pk[k][c];
+    }
+    wave.col = ++c;
+    wave.next = (uint32_t)((float)(c + 1u) * (float)len / (float)WAVE_W);
+    wave.pk_acc = wave.n_acc = 0;
+    wave.sq_acc = 0.0f;
+}
+
+static void wave_step(void)                     /* one page of the loop being read */
+{
+    uint32_t k = wave.k, len, i, n, at;
+    const uint8_t *src;
+    int32_t pred, idx;
+    if (k >= FL_NLOOPS)
+        return;
+    len = FL_LOOPS[k].len;
+    if (wave.page == 0u) {
+        wave.col = (uint32_t)-1;                /* (wave_col: to column 0) */
+        wave_col(k);
+    }
+    at = wave.page * ADPCM_PAGE_SAMPLES;
+    src = FL_DATA + FL_LOOPS[k].off + wave.page * ADPCM_PAGE_BYTES;
+    n = len - at < ADPCM_PAGE_SAMPLES ? len - at : ADPCM_PAGE_SAMPLES;
+    if (adpcm_head(src, &pred, &idx) == 0)
+        for (i = 0; i < n; i++) {
+            int32_t s = adpcm_next(&pred, &idx, i & 1u ? src[4u + i / 2u] >> 4 : src[4u + i / 2u] & 15u);
+            uint32_t a = (uint32_t)(s < 0 ? -s : s);
+            while (at + i >= wave.next && wave.col < WAVE_W - 1u)
+                wave_col(k);
+            if (a > wave.pk_acc)
+                wave.pk_acc = a;
+            wave.sq_acc += (float)s * (float)s;
+            wave.n_acc++;
+        }
+    if (at + n >= len) {                        /* the tape read: its last column, and on to the next */
+        while (wave.col < WAVE_W)
+            wave_col(k);
+        wave.done[k] = 1;
+        wave.news |= (uint16_t)(1u << k);
+        wave.k++;
+        wave.page = 0;
+    } else
+        wave.page++;
+}
+
+/* EDIT's zoom: while START or END turns (and 2 s after), the waveform round it, a column 5 ms of the tape (WAVE_W of
+ * them, ~1.1 s), read from the flash as the view moves: the marker within a tenth of the view's edge, the view is
+ * centred on it again (about 12 pages decoded, a few ms of the main loop; not again till the marker nears an edge) */
+static struct {
+    uint8_t pk[WAVE_W], rm[WAVE_W];
+    uint32_t until;                             /* plat_ms: shown till then (0: not shown) */
+    uint32_t k, at, per;                        /* the tape read, its first sample shown, samples a column (0: none) */
+    uint8_t end;                                /* the marker turned: 0 START, 1 END */
+} zoom;
+
+static void zoom_read(uint32_t k, uint32_t at, uint32_t per)   /* WAVE_W columns of tape k from sample at */
+{
+    uint32_t len = FL_LOOPS[k].len, end = at + per * WAVE_W, pg, i, col = 0, cnt = 0, pk = 0;
+    float sq = 0.0f;
+    if (end > len)
+        end = len;
+    for (pg = at / ADPCM_PAGE_SAMPLES; pg * ADPCM_PAGE_SAMPLES < end && col < WAVE_W; pg++) {
+        const uint8_t *src = FL_DATA + FL_LOOPS[k].off + pg * ADPCM_PAGE_BYTES;
+        uint32_t s0 = pg * ADPCM_PAGE_SAMPLES, n = len - s0 < ADPCM_PAGE_SAMPLES ? len - s0 : ADPCM_PAGE_SAMPLES;
+        int32_t pred, idx;
+        if (adpcm_head(src, &pred, &idx))
+            continue;
+        for (i = 0; i < n && col < WAVE_W; i++) {
+            int32_t s = adpcm_next(&pred, &idx, i & 1u ? src[4u + i / 2u] >> 4 : src[4u + i / 2u] & 15u);
+            uint32_t a = (uint32_t)(s < 0 ? -s : s);
+            if (s0 + i < at)                    /* (decoded all the same: the state runs on) */
+                continue;
+            if (s0 + i >= end)
+                break;
+            if (a > pk)
+                pk = a;
+            sq += (float)s * (float)s;
+            if (++cnt == per) {
+                zoom.pk[col] = (uint8_t)(pk >> 7 > 255u ? 255u : pk >> 7);
+                zoom.rm[col] = (uint8_t)fm_minf(fm_sqrtf(sq / (float)cnt) * (1.0f / 128.0f), 255.0f);
+                col++;
+                cnt = pk = 0;
+                sq = 0.0f;
+            }
+        }
+    }
+    for (; col < WAVE_W; col++)                 /* (past the tape's end: nothing) */
+        zoom.pk[col] = zoom.rm[col] = 0;
+    zoom.k = k;
+    zoom.at = at;
+    zoom.per = per;
+}
+
+static int zoom_view(uint32_t k, uint32_t m)    /* the zoom's view of tape k round sample m: 1, or 0 (too short) */
+{
+    uint32_t len, per = FL_LOOP_RATE / 200u, win = per * WAVE_W, lo, hi;
+    if (k >= FL_NLOOPS || !per)
+        return 0;
+    len = FL_LOOPS[k].len;
+    if (len < 2u * win)                         /* (the whole tape shows as much) */
+        return 0;
+    lo = zoom.at + win / 10u;
+    hi = zoom.at + win - win / 10u;
+    if (!zoom.per || zoom.k != k || zoom.per != per || (m < lo && zoom.at > 0u) || (m > hi && zoom.at < len - win)) {
+        uint32_t at = m > win / 2u ? m - win / 2u : 0u;
+        zoom_read(k, at > len - win ? len - win : at, per);
+    }
+    return 1;
+}
+
+/* --------------------------------------------------------------------------------------------- the engine --- */
+static tp_engine_t eng;
+static tp_page_t pages[TP_DECKS * TP_SLOTS] PLAT_POOL;
+#define ECHO_LOG2 15u                           /* 64 KiB: 1.49 s at half rate */
+static int16_t echo_buf[1u << ECHO_LOG2] PLAT_POOL;
+static int16_t verb_buf[FX_VERB_LEN] PLAT_POOL;
+static uint8_t ready;                           /* app_init done: the streamer may run */
+static volatile uint8_t muted;                  /* app_panic: silence until the restart */
+
+/* the render's cost, for the log */
+static volatile uint32_t r_max, r_sum, r_n;
+
+void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
+{
+    static float g_now;
+    uint32_t t0 = plat_ticks24(), i, dt;
+    float g = (float)master_q12 * (1.0f / 4096.0f), dg;
+    if (muted) {
+        for (i = 0; i < 2u * n; i++)
+            lr[i] = 0;
+        return;
+    }
+    tp_render(&eng, 0, lr, n);
+    dg = (g - g_now) / (float)n;                /* MASTER ramped over the block: no step */
+    for (i = 0; i < n; i++) {
+        g_now += dg;
+        lr[2u * i] = (int32_t)((float)lr[2u * i] * g_now);
+        lr[2u * i + 1u] = (int32_t)((float)lr[2u * i + 1u] * g_now);
+    }
+    g_now = g;
+    dt = plat_ticks24() - t0;
+    if (dt > r_max)
+        r_max = dt;
+    r_sum += dt;
+    r_n++;
+}
+
+void app_panic(void) { muted = 1; }
+
+/* the streamer: pages decoded until none is wanted (or 3 ms gone), every pass of the main loop and between the
+ * screen's strips. The longest gap between two runs is the log's: a deck plays through its pages ahead meanwhile */
+static struct {
+    uint32_t last;                              /* ticks */
+    uint32_t gap_max;                           /* the longest gap this period, ticks */
+} pump;
+
+static void stream_pump(void)
+{
+    uint32_t t0 = plat_ticks24(), n = 0;
+    if (!ready)
+        return;
+    if (pump.last && t0 - pump.last > pump.gap_max)
+        pump.gap_max = t0 - pump.last;
+    while (tp_stream(&eng, &fl_io) && ++n < 64u)
+        if (plat_ticks24() - t0 > 3u * 24000u)
+            break;
+    pump.last = plat_ticks24();
+}
+
+void app_loop(void) { stream_pump(); }
+void app_blit_gap(void) { stream_pump(); }
+
+/* ------------------------------------------------------------------------------------------- the settings --- */
+/* A button a page of options under the tapes, in sets of four (ALGO scrolls a page's sets, ticks on the right):
+ * K1-K4 turn the selected tape's (the effects' own, on FX: the four tapes'). A dial turns a tape's own setting (S_*: %
+ * in st.set), its speed, the echo's time, or one of the effects' (% in st.fxs) */
+enum { PG_HOME, PG_TAPE, PG_FX, PG_EDIT, NPAGES };
+static const char *const PAGE_NAME[NPAGES] = {"HOME", "TAPE", "FX", "EDIT"};
+static const uint8_t PAGE_BTN[NPAGES] = {B_HOME, B_ENV, B_FX, B_EDIT};
+enum { S_LEVEL, S_PAN, S_ECHO, S_VERB, S_CHORUS, S_FLANGE, S_WOW, S_FLUTTER, S_AGE, S_SAT, S_DAMAGE, S_FILTER,
+       S_WOBBLE, NS,
+       D_SPEED = NS, D_START, D_END, D_TIME, D_FDBK, D_TONE, D_WOBBLE, D_SIZE, D_DAMP, D_CRATE, D_CDEPTH, D_FRATE,
+       D_FDEPTH, D_FFDBK,
+       D_NONE };
+#define NFXS (D_NONE - D_FDBK)
+#define FXS(d) st.fxs[(d) - D_FDBK]
+static const char *const DIAL_NAME[D_NONE] = {
+    "LEVEL", "PAN", "ECHO", "VERB", "CHORUS", "FLANGER", "WOW", "FLUTTER", "AGE", "SAT", "DAMAGE", "FILTER", "WOBBLE",
+    "SPEED", "START", "END", "TIME", "FDBK", "TONE", "WOBBLE", "SIZE", "DAMP", "RATE", "DEPTH", "RATE", "DEPTH", "FDBK"};
+#define NSETS 6
+static const uint8_t PAGE_SETS[NPAGES] = {1, 2, 6, 1};
+static const uint8_t DIALS[NPAGES][NSETS][4] = {
+    {{S_LEVEL, D_SPEED, S_FILTER, S_WOBBLE}},
+    {{S_WOW, S_FLUTTER, S_AGE, S_SAT},
+     {S_DAMAGE, D_NONE, D_NONE, D_NONE}},
+    {{S_ECHO, S_VERB, S_CHORUS, S_FLANGE},      /* the tape's sends */
+     {S_FILTER, D_NONE, D_NONE, D_NONE},        /* its filter (HOME's too) */
+     {D_TIME, D_FDBK, D_TONE, D_WOBBLE},        /* the echo */
+     {D_SIZE, D_DAMP, D_NONE, D_NONE},          /* the reverb */
+     {D_CRATE, D_CDEPTH, D_NONE, D_NONE},       /* the chorus */
+     {D_FRATE, D_FDEPTH, D_FFDBK, D_NONE}},     /* the flanger */
+    {{D_START, D_END, S_PAN, D_NONE}},
+};
+static const char *const SET_NAME[NPAGES][NSETS] = {   /* (said as ALGO turns to it) */
+    {""}, {"CHARACTER", "DAMAGE"}, {"SENDS", "FILTER", "ECHO", "REVERB", "CHORUS", "FLANGER"}, {""}};
+
+static struct {
+    uint8_t sel;                                /* the selected tape: PLAY, PRESET and K1-K4 are its */
+    uint8_t page, bank[NPAGES];                 /* the page shown, the set of four each page shows */
+    uint8_t play[TP_DECKS];                     /* the motor runs */
+    uint8_t mute[TP_DECKS];                     /* its level (and so its sends) at 0, the motor running on */
+    uint8_t held[TP_DECKS];                     /* its live buttons held that act while held (bit i: button i+1) */
+    int16_t speed[TP_DECKS];                    /* PRESET: hundredths, -200 .. 200 (below 0: backwards) */
+    uint8_t tape[TP_DECKS];                     /* the rack's tape each deck is set to (playing, or cued to come on) */
+    uint32_t lstart[RACK_MAX], lend[RACK_MAX];  /* EDIT: each tape's loop, samples of it (the end's not in it) */
+    uint8_t set[TP_DECKS][NS];                  /* % (PAN: 0 left, 50 the centre, 100 right; FILTER: 0 the low-pass
+                                                 * closed, 50 none, 100 the high-pass at its highest) */
+    uint16_t time_ms;                           /* FX, all four share: the echo's time */
+    uint8_t fxs[NFXS];                          /* %: the echo's feedback, tone and wobble, the reverb's time and
+                                                 * damping, the chorus's rate and depth, the flanger's rate, depth
+                                                 * and feedback */
+} st;
+
+static uint32_t playing(void)                   /* the decks whose motor runs (bit k) */
+{
+    uint32_t k, m = 0;
+    for (k = 0; k < TP_DECKS; k++)
+        if (st.play[k] && eng.deck[k].loaded)
+            m |= 1u << k;
+    return m;
+}
+
+/* the settings (GLO's page), kept in the store (OBJ_SETTINGS): what each tape's three live buttons do, how hard DRAG
+ * and PUSH pull, the motor's glide, PRESET's step, the accent colour. A live button: PLAY (play or pause), MUTE (on or
+ * off), DRAG (held: slowing toward a stop), PUSH (held: speeding up toward twice), REVERSE (the speed's sign), THROW
+ * (held: the echo send full), DAMAGE (held: dropouts and snags) */
+enum { LB_PLAY, LB_MUTE, LB_DRAG, LB_PUSH, LB_REVERSE, LB_THROW, LB_DAMAGE, NLB };
+static const char *const LB_NAME[NLB] = {"PLAY", "MUTE", "DRAG", "PUSH", "REVERSE", "THROW", "DAMAGE"};
+#define LB_HELD(a) ((a) >= LB_DRAG && (a) != LB_REVERSE)   /* it acts while held (the others toggle) */
+#define NLIVE 3
+#define NSTEPS 4
+static const uint8_t SPEED_STEP[NSTEPS] = {1u, 2u, 5u, 10u};   /* PRESET's and SPEED's, hundredths a detent */
+#define NACCENTS 8
+#define CFG_MAGIC 0xF1u
+#define CFG_VER 4u                              /* (3: no CHANGE TAPE, 10 bytes; 2: no WAV LOOPS either, its byte 0;
+                                                 * 1: one third key, PLAY and MUTE fixed either side of it) */
+
+static struct {
+    uint8_t magic, ver;
+    uint8_t live[NLIVE];                        /* LB_*: each tape's live buttons, the first, third and fifth keys */
+    uint8_t drag_ds;                            /* DRAG and PUSH: tenths of a second a speed unit, 5 .. 80 */
+    uint8_t motor_ds;                           /* the motor's glide (play, pause, speed): the same, 0 .. 30 */
+    uint8_t step;                               /* SPEED_STEP's */
+    uint8_t accent;                             /* ACCENT's */
+    uint8_t wav_loops;                          /* 1: a tape loads on its WAV's own loop points, if it has them */
+    uint8_t change;                             /* CHANGE TAPE: 0 at once, 1 as the tape playing comes round */
+    uint8_t pad;
+} cfg;
+
+static void cfg_load(void)                      /* the saved settings, or the defaults (once: the boot screen's first) */
+{
+    static uint8_t done;
+    uint8_t b[sizeof cfg + 4u], *c = (uint8_t *)&cfg;
+    uint32_t i;
+    int n;
+    if (done)
+        return;
+    done = 1;
+    n = plat_store_load(OBJ_SETTINGS, b, sizeof b);
+    if (n == 8 && b[0] == CFG_MAGIC && b[1] == 1u) {   /* version 1's: its third key the second live button */
+        cfg.magic = CFG_MAGIC;
+        cfg.ver = CFG_VER;
+        cfg.live[0] = LB_PLAY;
+        cfg.live[1] = (uint8_t)(LB_DRAG + b[2]);       /* (its DRAG .. DAMAGE: LB_DRAG on, in the same order) */
+        cfg.live[2] = LB_MUTE;
+        cfg.drag_ds = b[3];
+        cfg.motor_ds = b[4];
+        cfg.step = b[5];
+        cfg.accent = b[6];
+        cfg.wav_loops = 1;
+        cfg.change = cfg.pad = 0;
+        n = (int)sizeof cfg;
+    } else if (n == 10 && b[0] == CFG_MAGIC && (b[1] == 2u || b[1] == 3u)) {   /* 2's and 3's: the same so far */
+        for (i = 0; i < 10u; i++)
+            c[i] = b[i];
+        cfg.ver = CFG_VER;
+        if (b[1] == 2u)
+            cfg.wav_loops = 1;                  /* (WAV LOOPS on) */
+        cfg.change = cfg.pad = 0;               /* (CHANGE TAPE at once) */
+        n = (int)sizeof cfg;
+    } else if (n == (int)sizeof cfg) {
+        for (i = 0; i < sizeof cfg; i++)
+            c[i] = b[i];
+    }
+    for (i = 0; i < NLIVE && n == (int)sizeof cfg; i++)
+        if (cfg.live[i] >= NLB)
+            n = 0;
+    if (n != (int)sizeof cfg || cfg.magic != CFG_MAGIC || cfg.ver != CFG_VER || cfg.drag_ds < 5u ||
+        cfg.drag_ds > 80u || cfg.motor_ds > 30u || cfg.step >= NSTEPS || cfg.accent >= NACCENTS || cfg.wav_loops > 1u ||
+        cfg.change > 1u) {
+        cfg.magic = CFG_MAGIC;
+        cfg.ver = CFG_VER;
+        cfg.live[0] = LB_PLAY;
+        cfg.live[1] = LB_DRAG;
+        cfg.live[2] = LB_MUTE;
+        cfg.drag_ds = 20;
+        cfg.motor_ds = 5;
+        cfg.step = 2;
+        cfg.accent = 0;
+        cfg.wav_loops = 1;
+        cfg.change = cfg.pad = 0;
+    }
+}
+
+static const char *const ACCENT_NAME[NACCENTS] = {"ORANGE", "AMBER", "RED", "PINK", "VIOLET", "BLUE", "CYAN", "GREEN"};
+static const uint16_t ACCENT_RGB[NACCENTS] = {RGB(212, 97, 46),  RGB(226, 160, 48), RGB(214, 64, 64),
+                                              RGB(226, 102, 150), RGB(156, 112, 226), RGB(74, 138, 226),
+                                              RGB(64, 186, 196),  RGB(104, 186, 92)};
+static uint16_t accent = RGB(212, 97, 46);      /* ACCENT_RGB[cfg.accent]: C_SEL */
+
+static void apply(void)                         /* the settings to the engine (main loop: it reads them each block) */
+{
+    uint32_t k, i;
+    float tmax = fx_echo_max(), motor = (float)cfg.motor_ds * 0.1f, drag = (float)cfg.drag_ds * 0.1f;
+    for (k = 0; k < TP_DECKS; k++) {
+        tp_params_t *p = &eng.deck[k].p;
+        const uint8_t *s = st.set[k];
+        p->speed = (float)st.speed[k] * 0.01f;
+        p->motor = motor;
+        p->level = st.mute[k] ? 0.0f : (float)s[S_LEVEL] * 0.01f;   /* (the engine glides it) */
+        p->pan = (float)s[S_PAN] * 0.01f;
+        p->echo = (float)s[S_ECHO] * 0.01f;
+        p->verb = (float)s[S_VERB] * 0.01f;
+        p->chorus = (float)s[S_CHORUS] * 0.01f;
+        p->flange = (float)s[S_FLANGE] * 0.01f;
+        p->wow = (float)s[S_WOW] * 0.01f;       /* WOBBLE takes wow and flutter on together toward their most */
+        p->flutter = (float)s[S_FLUTTER] * 0.01f;
+        p->wow += (1.0f - p->wow) * (float)s[S_WOBBLE] * 0.01f;
+        p->flutter += (1.0f - p->flutter) * (float)s[S_WOBBLE] * 0.01f;
+        p->filter = (float)((int32_t)s[S_FILTER] - 50) * 0.02f;
+        p->age = (float)s[S_AGE] * 0.01f;
+        p->sat = (float)s[S_SAT] * 0.01f;
+        p->drops = (float)s[S_DAMAGE] * 0.01f;
+        p->play = st.play[k];
+        p->loop_start = st.lstart[st.tape[k]];  /* (the head outside it goes to it, through the splice's fade; a */
+        p->loop_end = st.lend[st.tape[k]];      /* change cued, the new tape's: the engine keeps the old's for now) */
+        for (i = 0; i < NLIVE; i++)             /* its live buttons held (two at once: both act) */
+            if (st.held[k] >> i & 1u) {
+                if (cfg.live[i] == LB_DRAG) {   /* toward a stop, at the drag's rate (a touch: a dip) */
+                    p->speed = 0.0f;
+                    p->motor = drag;
+                } else if (cfg.live[i] == LB_PUSH) {   /* toward twice the speed (an octave up) */
+                    p->speed = fm_clampf(2.0f * p->speed, -4.0f, 4.0f);
+                    p->motor = drag;
+                } else if (cfg.live[i] == LB_THROW) {  /* all of it into the echo (after the level) */
+                    p->echo = 1.0f;
+                } else if (cfg.live[i] == LB_DAMAGE) { /* the tape's dropouts and motor snags, all of them */
+                    p->drops = 1.0f;
+                }
+            }
+    }
+    eng.fx.echo_time = fm_minf((float)st.time_ms * 0.001f, tmax);
+    eng.fx.echo_fdbk = (float)FXS(D_FDBK) * 0.01f;
+    eng.fx.echo_tone = (float)FXS(D_TONE) * 0.01f;
+    eng.fx.echo_wobble = (float)FXS(D_WOBBLE) * 0.01f;
+    eng.fx.verb_decay = (float)FXS(D_SIZE) * 0.01f;
+    eng.fx.verb_damp = (float)FXS(D_DAMP) * 0.01f;
+    eng.fx.chorus_rate = (float)FXS(D_CRATE) * 0.01f;
+    eng.fx.chorus_depth = (float)FXS(D_CDEPTH) * 0.01f;
+    eng.fx.flange_rate = (float)FXS(D_FRATE) * 0.01f;
+    eng.fx.flange_depth = (float)FXS(D_FDEPTH) * 0.01f;
+    eng.fx.flange_fdbk = (float)FXS(D_FFDBK) * 0.01f;
+}
+
+static void defaults(void)                      /* (after tp_fx_init: the effects' own defaults are read) */
+{
+    static const uint8_t SET0[NS] = {80, 50, 0, 20, 0, 0, 15, 10, 10, 20, 0, 50, 0};
+    uint32_t k, i;
+    st.sel = 0;
+    st.page = PG_HOME;
+    for (k = 0; k < RACK_MAX; k++) {            /* each tape's loop */
+        st.lstart[k] = 0;
+        st.lend[k] = k < FL_NLOOPS ? FL_LOOPS[k].len : 0u;   /* (the whole tape) */
+        if (k < FL_NLOOPS && cfg.wav_loops && FL_WAV_LOOP[k][1] > FL_WAV_LOOP[k][0] &&
+            FL_WAV_LOOP[k][1] <= FL_LOOPS[k].len) {   /* WAV LOOPS: its WAV's own (later: a session's first) */
+            st.lstart[k] = FL_WAV_LOOP[k][0];
+            st.lend[k] = FL_WAV_LOOP[k][1];
+        }
+    }
+    for (k = 0; k < TP_DECKS; k++) {
+        st.play[k] = 0;
+        st.speed[k] = 100;
+        st.tape[k] = (uint8_t)(k < FL_NLOOPS ? k : 0u);   /* (the rack's first four; a deck past them: none on) */
+        for (i = 0; i < NS; i++)
+            st.set[k][i] = SET0[i];
+    }
+    st.time_ms = 450;
+    FXS(D_FDBK) = 40;
+    FXS(D_TONE) = (uint8_t)(eng.fx.echo_tone * 100.0f + 0.5f);
+    FXS(D_WOBBLE) = (uint8_t)(eng.fx.echo_wobble * 100.0f + 0.5f);
+    FXS(D_SIZE) = (uint8_t)(eng.fx.verb_decay * 100.0f + 0.5f);
+    FXS(D_DAMP) = (uint8_t)(eng.fx.verb_damp * 100.0f + 0.5f);
+    FXS(D_CRATE) = (uint8_t)(eng.fx.chorus_rate * 100.0f + 0.5f);
+    FXS(D_CDEPTH) = (uint8_t)(eng.fx.chorus_depth * 100.0f + 0.5f);
+    FXS(D_FRATE) = (uint8_t)(eng.fx.flange_rate * 100.0f + 0.5f);
+    FXS(D_FDEPTH) = (uint8_t)(eng.fx.flange_depth * 100.0f + 0.5f);
+    FXS(D_FFDBK) = (uint8_t)(eng.fx.flange_fdbk * 100.0f + 0.5f);
+}
+
+/* ------------------------------------------------------------------------------------------ the debug log --- */
+static struct {
+    uint32_t next;                              /* the next periodic stat line, ms */
+    uint32_t drops[TP_DECKS], xruns, io, fl_err, reads;   /* the counts at the last look */
+    uint32_t warn_at;                           /* the last warning, ms (one a second at most) */
+    uint32_t cpu_max, frame_max;                /* this period's worst: %, ticks */
+    uint32_t knob_at;                           /* a knob turned last at (0: logged) */
+} dl;
+
+static uint32_t drops_total(void)
+{
+    uint32_t k, n = 0;
+    for (k = 0; k < TP_DECKS; k++)
+        n += eng.deck[k].underruns;
+    return n;
+}
+
+static void dbg_stat(void)
+{
+    uint32_t n = r_n, sum = r_sum, mx = r_max;
+    r_n = r_sum = r_max = 0;
+    dbg_log("stat cpu %u%% (max %u%%) render avg %uus max %uus | frame max %ums | stream gap max %ums, pages %u "
+            "(+%u), decode max %uus | drops %u %u %u %u | late %u",
+            plat_cpu_pct(), dl.cpu_max, n ? sum / n / PLAT_TICKS_PER_US : 0u, mx / PLAT_TICKS_PER_US,
+            dl.frame_max / (1000u * PLAT_TICKS_PER_US), pump.gap_max / (1000u * PLAT_TICKS_PER_US), eng.reads,
+            eng.reads - dl.reads, fl.dec_max / PLAT_TICKS_PER_US, eng.deck[0].underruns, eng.deck[1].underruns,
+            eng.deck[2].underruns, eng.deck[3].underruns, plat_xruns());
+    dl.reads = eng.reads;
+    dl.cpu_max = dl.frame_max = 0;
+    pump.gap_max = 0;
+    fl.dec_max = 0;
+}
+
+static void cfg_log(const char *what)
+{
+    char a[12];
+    dbg_log("settings %s: live buttons %s %s %s, drag %u.%u s, motor %u.%u s, speed step %s, WAV loops %s, change "
+            "tape %s, accent %s", what, LB_NAME[cfg.live[0]], LB_NAME[cfg.live[1]], LB_NAME[cfg.live[2]],
+            cfg.drag_ds / 10u, cfg.drag_ds % 10u, cfg.motor_ds / 10u, cfg.motor_ds % 10u,
+            dbg_c2(SPEED_STEP[cfg.step], a), cfg.wav_loops ? "on" : "off", cfg.change ? "at its loop" : "at once",
+            ACCENT_NAME[cfg.accent]);
+}
+
+static void dbg_decks(void)
+{
+    uint32_t k;
+    char a[12], b[12];
+    for (k = 0; k < TP_DECKS; k++) {
+        tp_deck_t *d = &eng.deck[k];
+        if (!d->loaded) {
+            dbg_log("deck %u: no tape", k + 1u);
+            continue;
+        }
+        dbg_log("deck %u%s: %s, %s%s, speed %s (now %s), at %u of %u, level %u%% pan %u, drops %u", k + 1u,
+                k == st.sel ? " (selected)" : "", FL_LOOPS[st.tape[k]].name, d->p.play ? "playing" : "paused",
+                st.mute[k] ? ", muted" : "",
+                dbg_c2(st.speed[k], a), dbg_c2((int32_t)(d->speed * 100.0f), b), (uint32_t)d->pos, d->tape.len,
+                st.set[k][S_LEVEL], st.set[k][S_PAN], d->underruns);
+    }
+}
+
+static void knob_flush(void);
+
+static int same(const char *a, const char *b)
+{
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+static void dbg_command(const char *c)
+{
+    dbg_log("> %s", c);
+    if (same(c, "help"))
+        dbg_log("commands: stat, decks, log (the whole log again), saved (the log saved in flash), save, clear");
+    else if (same(c, "stat"))
+        dbg_stat();
+    else if (same(c, "decks"))
+        dbg_decks();
+    else if (same(c, "log"))
+        con_from_oldest();
+    else if (same(c, "saved"))
+        dbg_send_saved();
+    else if (same(c, "save"))
+        dbg_save("asked over the console");
+    else if (same(c, "clear")) {
+        dbg.w = 0;
+        con.r = 0;
+        dbg_log("log cleared");
+    } else
+        dbg_log("? (type help)");
+}
+
+/* main loop, each frame: warnings as soon as a count moves (one a second at most), a stat line every 5 s while the
+ * decks play (a minute when they don't), the knobs' values once they rest */
+static void dbg_tick(void)
+{
+    uint32_t now = plat_ms(), k, x = plat_xruns(), cpu = plat_cpu_pct();
+    if (cpu > dl.cpu_max)
+        dl.cpu_max = cpu;
+    if (now - dl.warn_at >= 1000u) {
+        int warned = 0;
+        for (k = 0; k < TP_DECKS; k++)
+            if (eng.deck[k].underruns != dl.drops[k]) {
+                char a[12];
+                dbg_log("WARN deck %u: %u dropouts (+%u) at %u, speed %s, stream gap max %ums", k + 1u,
+                        eng.deck[k].underruns, eng.deck[k].underruns - dl.drops[k], (uint32_t)eng.deck[k].pos,
+                        dbg_c2((int32_t)(eng.deck[k].speed * 100.0f), a), pump.gap_max / (1000u * PLAT_TICKS_PER_US));
+                dl.drops[k] = eng.deck[k].underruns;
+                warned = 1;
+            }
+        if (x != dl.xruns) {
+            dbg_log("WARN audio: %u blocks late (+%u), cpu %u%%", x, x - dl.xruns, cpu);
+            dl.xruns = x;
+            warned = 1;
+        }
+        if (eng.io_errors != dl.io || fl.errors != dl.fl_err) {
+            dbg_log("WARN stream: %u read errors, %u bad pages", eng.io_errors, fl.errors);
+            dl.io = eng.io_errors;
+            dl.fl_err = fl.errors;
+            warned = 1;
+        }
+        if (warned)
+            dl.warn_at = now;
+    }
+    if (dl.knob_at && now - dl.knob_at >= 700u)
+        knob_flush();
+    if ((int32_t)(now - dl.next) >= 0) {
+        dl.next = now + (playing() ? 5000u : 60000u);
+        dbg_stat();
+    }
+}
+
+#ifndef PLAT_HOST
+extern uint32_t _pool_start[], _pool_end[];   /* (device/app.ld; main_fm1.c declares them so too) */
+#endif
+
+static void dbg_boot(void)
+{
+    uint32_t k;
+    dbg_begin();
+    dbg_log("flutter %s, built %s %s; %u loops in flash (%u KiB)", APP_VERSION, __DATE__, __TIME__, FL_NLOOPS,
+            (uint32_t)sizeof FL_DATA / 1024u);
+#ifndef PLAT_HOST
+    {
+        dbg_log("memory: pool %u KiB (pages %u, echo %u, verb %u, canvas %u), engine %u B",
+                (uint32_t)((uint8_t *)_pool_end - (uint8_t *)_pool_start) / 1024u,
+                (uint32_t)sizeof pages / 1024u, (uint32_t)sizeof echo_buf / 1024u, (uint32_t)sizeof verb_buf / 1024u,
+                (uint32_t)(APP_CANVAS_PX * 2u / 1024u), (uint32_t)sizeof eng);
+        dbg_log("log ring at %x, %u bytes", (uint32_t)(uintptr_t)&dbg, (uint32_t)sizeof dbg);
+    }
+    if (fm1_crash.magic == FM1_CRASH_MAGIC && fm1_crash.count != dbg.crash_seen) {
+        dbg_log("CRASH before this start (#%u): vector %u, pc %08x, rets %08x, sp %08x, %u ms after its start",
+                fm1_crash.count, fm1_crash.vec, fm1_crash.pc, fm1_crash.rets, fm1_crash.sp, fm1_crash.uptime_ms);
+        dbg.crash_seen = fm1_crash.count;
+        dbg.check = dbg_sum();
+        dbg_save("the first start after a crash");
+    }
+#endif
+    for (k = 0; k < FL_NLOOPS; k++) {
+        char a[12];
+        dbg_log("loop %u: \"%s\" from %s at %u.%03u s, %s s, %u pages", k + 1u, FL_LOOPS[k].name, FL_LOOPS[k].src,
+                FL_LOOPS[k].at_ms / 1000u, FL_LOOPS[k].at_ms % 1000u,
+                dbg_c2((int32_t)(FL_LOOPS[k].len * 100u / FL_LOOP_RATE), a), (FL_LOOPS[k].len + TP_PAGE - 1u) / TP_PAGE);
+        if (FL_WAV_LOOP[k][1] > FL_WAV_LOOP[k][0]) {
+            char b[12];
+            dbg_log("loop %u: its WAV's own loop %s to %s s", k + 1u,
+                    dbg_c2((int32_t)(FL_WAV_LOOP[k][0] * 100u / FL_LOOP_RATE), a),
+                    dbg_c2((int32_t)(FL_WAV_LOOP[k][1] * 100u / FL_LOOP_RATE), b));
+        }
+    }
+}
+
+/* the platform's debug stats (fm1.toml debug_stats): the app's 7 bytes, once a second */
+void app_stats(uint8_t out[PLAT_STATS_APP])
+{
+    uint32_t d = drops_total(), g = pump.gap_max / (1000u * PLAT_TICKS_PER_US);
+    d = d > 0xFFFFu ? 0xFFFFu : d;
+    g = g > 0xFFFFu ? 0xFFFFu : g;
+    out[0] = (uint8_t)d;
+    out[1] = (uint8_t)(d >> 8);
+    out[2] = (uint8_t)(eng.io_errors > 255u ? 255u : eng.io_errors);
+    out[3] = (uint8_t)g;
+    out[4] = (uint8_t)(g >> 8);
+    out[5] = (uint8_t)(dl.cpu_max > 255u ? 255u : dl.cpu_max);
+    out[6] = (uint8_t)playing();
+}
+int app_stats_quiet(void) { return !playing(); }
+
+/* ---------------------------------------------------------------------------------------------- the start --- */
+void app_init(void)
+{
+    uint32_t k;
+    dbg_boot();
+    tp_init(&eng, pages, 44100.0f);
+    tp_fx_init(&eng, echo_buf, ECHO_LOG2, verb_buf);
+    cfg_load();
+    accent = ACCENT_RGB[cfg.accent];
+    cfg_log("at the start");
+    defaults();
+    for (k = 0; k < FL_NLOOPS && k < TP_DECKS; k++) {
+        tp_tape_t t = fl_tape(st.tape[k]);
+        tp_load(&eng, k, &t, st.lstart[st.tape[k]]);   /* (on its loop: the tape's start, or its WAV's loop) */
+    }
+    apply();
+    plat_stats_enable(1);
+    ready = 1;
+    stream_pump();
+    dbg_log("ready: %u pages decoded", fl.pages);
+}
+
+/* ------------------------------------------------------------------------------------------------- the UI --- */
+/* The screen (docs/DESIGN.md §6): a line at the top (the selected tape, or a message; the pages), the four cassettes
+ * two by two, and the selected tape's four settings under them. A cassette is drawn to a real one's proportions as an
+ * outline: the shell, the tape on its two spools (the left pack empties into the right as the loop plays), the tape's
+ * path round the corner rollers and along the bottom, the hubs turning, the loop's name */
+#define C_TEXT RGB(236, 230, 216)
+#define C_LABEL RGB(157, 163, 173)
+#define C_RULE RGB(42, 42, 42)
+#define C_OUTLINE RGB(107, 107, 107)               /* a cassette, not selected */
+#define C_SEL accent                               /* the selected cassette, the page, the values' bars: the settings'
+                                                    * accent colour */
+#define C_TAPE RGB(122, 92, 66)
+#define C_TAPE_SEL RGB(168, 124, 85)
+#define C_WARN RGB(240, 106, 79)
+#define HEAD_H 14
+#define CELL_W 120
+#define CELL_H 84                                  /* the cassette (108 x 68 at 6, 0), its state line under it */
+#define SET_Y (HEAD_H + 2 * CELL_H)                /* the settings: 182 .. 240, drawn in two halves */
+#define SET_H (240 - SET_Y)
+/* the cassette, px from its corner: a real one is 100.4 x 63.8 mm, its hubs 42.5 mm apart, ~22 mm spools, ~50 mm full
+ * packs. The right side is the left mirrored (x -> 107 - x) */
+#define HUB_X 31
+#define HUB_Y 33
+#define SPOOL_R 11.0f
+#define PACK_R 26.0f
+#define ROLL_X 10
+#define ROLL_Y 60
+#define ROLL_R 3
+
+static struct {
+    char msg[2][24];                            /* a short message in the top line for a moment */
+    uint32_t msg_until;
+    uint32_t btn;                               /* held at the last input */
+    uint32_t save_t;                            /* SAVE went down (0: not held, or its hold has acted) */
+    uint32_t keys;                              /* held at the last input */
+    uint32_t held_t[TP_DECKS][NLIVE];           /* a live button acting while held went down (for the log) */
+    uint8_t cfg_on, cur, cfg_dirty, redraw_cfg; /* the settings page shown, its row, changed since it opened */
+    uint8_t cfg_top;                            /* the row at the top of the page (it scrolls) */
+    uint8_t shift;                              /* a SHIFT key held: PLAY, PRESET and the dials act on every tape */
+    uint8_t knob_all;                           /* a dial turned with SHIFT: the log shows every tape's */
+    uint8_t picking, pick, pick_deck;           /* SHIFT + SELECT turning: the rack's tape shown, on which deck */
+    uint32_t pick_at;                           /* plat_ms of its last detent (it changes as the knob rests) */
+    uint8_t cued;                               /* the decks with a change waiting (bit k): redrawn as it comes */
+    float hub[TP_DECKS][2];                     /* the hubs' angles, turns (the emptier spool turns faster) */
+    uint32_t drop_seen[TP_DECKS], drop_until[TP_DECKS];   /* a deck's dropouts: its shell lit for a moment */
+    uint32_t drawn_at, head_at;
+    uint8_t redraw, redraw_head, redraw_set;
+} ui;
+
+#include "drive.c"                              /* the stick's probe: the settings page's USB PORT row (M1) */
+
+static void caps(char *d, const char *s, uint32_t max)   /* s in capitals, as FONT_T has them (32 .. 95) */
+{
+    uint32_t i;
+    for (i = 0; i < max && s && s[i]; i++) {
+        char c = s[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 32);
+        else if (c < 32 || (unsigned char)c > 95u)
+            c = '-';
+        d[i] = c;
+    }
+    d[i] = 0;
+}
+
+void app_say(const char *a, const char *b)
+{
+    caps(ui.msg[0], a, 23u);
+    caps(ui.msg[1], b, 23u);
+    ui.msg_until = plat_ms() + 1300u;
+    ui.redraw_head = 1;
+    if (ann_on()) {
+        char t[48];
+        uint32_t n = 0, i;
+        for (i = 0; ui.msg[0][i] && n < 46u; i++)
+            t[n++] = ui.msg[0][i];
+        t[n++] = ' ';
+        for (i = 0; ui.msg[1][i] && n < 47u; i++)
+            t[n++] = ui.msg[1][i];
+        t[n] = 0;
+        ann_say(t, 0, ANN_NOW);
+    }
+}
+
+static char *put_u(char *t, uint32_t v)         /* v in decimal; the end */
+{
+    char b[12];
+    int n = 0;
+    do
+        b[n++] = (char)('0' + v % 10u);
+    while ((v /= 10u) && n < 10);
+    while (n)
+        *t++ = b[--n];
+    *t = 0;
+    return t;
+}
+
+static void tape_word(char *t, uint32_t k)      /* "TAPE n" */
+{
+    caps(t, "TAPE ", 8u);
+    t[5] = (char)('1' + k);
+    t[6] = 0;
+}
+
+static uint32_t dial(uint32_t j) { return DIALS[st.page][st.bank[st.page]][j]; }   /* what K(j+1) turns */
+
+static void knob_text(uint32_t j, char *t, const char **unit)   /* K(j+1)'s value */
+{
+    uint32_t d = dial(j), v;
+    *unit = "";
+    if (d == D_SPEED) {                         /* x, to hundredths (below 0: backwards) */
+        dbg_c2(st.speed[st.sel], t);
+        *unit = "X";
+        return;
+    }
+    if (d == D_START || d == D_END) {           /* seconds into the tape, to hundredths */
+        uint32_t r = st.tape[st.sel];
+        if (!eng.deck[st.sel].loaded) {
+            t[0] = '-';
+            t[1] = 0;
+            return;
+        }
+        dbg_c2((int32_t)((float)(d == D_START ? st.lstart[r] : st.lend[r]) * 100.0f / (float)FL_LOOP_RATE + 0.5f), t);
+        *unit = "S";
+        return;
+    }
+    if (d == D_TIME) {
+        v = st.time_ms;
+        *unit = "MS";
+    } else if (d >= D_FDBK) {
+        v = FXS(d);
+    } else {
+        v = st.set[st.sel][d];
+        if (d == S_FILTER) {                    /* OFF, or how far, LP (left) or HP (right) */
+            if (v == 50u) {
+                t[0] = 'O';
+                t[1] = t[2] = 'F';
+                t[3] = 0;
+                return;
+            }
+            *unit = v < 50u ? "LP" : "HP";
+            v = v < 50u ? (50u - v) * 2u : (v - 50u) * 2u;
+        }
+        if (d == S_PAN) {                       /* C, or L / R and how far */
+            if (v == 50u) {
+                t[0] = 'C';
+                t[1] = 0;
+                return;
+            }
+            *t++ = v < 50u ? 'L' : 'R';
+            v = v < 50u ? (50u - v) * 2u : (v - 50u) * 2u;
+        }
+    }
+    put_u(t, v);
+}
+
+static float knob_frac(uint32_t j)              /* the value's bar: 0 .. 1 (PAN, FILTER and SPEED: -1 .. 1, from the
+                                                 * middle) */
+{
+    uint32_t d = dial(j);
+    uint32_t r = st.tape[st.sel], len = eng.deck[st.sel].loaded ? FL_LOOPS[r].len : 0u;
+    float f = d == D_SPEED ? (float)st.speed[st.sel] * (1.0f / 200.0f)
+              : d == D_START || d == D_END ? (len ? (float)(d == D_START ? st.lstart[r] : st.lend[r]) / (float)len
+                                                  : 0.0f)
+              : d == D_TIME ? (float)st.time_ms / (fx_echo_max() * 1000.0f)
+              : d == D_FDBK ? (float)FXS(d) * (1.0f / 105.0f)
+              : d >= D_FDBK ? (float)FXS(d) * 0.01f
+              : d == S_PAN || d == S_FILTER ? (float)st.set[st.sel][d] * 0.02f - 1.0f
+              : (float)st.set[st.sel][d] * 0.01f;
+    return fm_clampf(f, -1.0f, 1.0f);
+}
+
+static uint32_t cat(char *d, uint32_t n, uint32_t max, const char *s)   /* s after d's n chars: the new length */
+{
+    while (*s && n + 1u < max)
+        d[n++] = *s++;
+    d[n] = 0;
+    return n;
+}
+
+static void dbg_page_values(void)
+{
+    char line[96], v[12], a[12];
+    const char *u;
+    uint32_t sel = st.sel, k, j, n;
+    for (k = 0; k < TP_DECKS; k++) {            /* the selected tape's; after a SHIFT turn, every tape's */
+        if (k != sel && !ui.knob_all)
+            continue;
+        st.sel = (uint8_t)k;
+        for (n = 0, line[0] = 0, j = 0; j < 4u; j++) {
+            if (dial(j) == D_NONE)
+                continue;
+            knob_text(j, v, &u);
+            n = cat(line, n, sizeof line, n ? ", " : "");
+            n = cat(line, n, sizeof line, DIAL_NAME[dial(j)]);
+            n = cat(line, n, sizeof line, " ");
+            n = cat(line, n, sizeof line, v);
+            n = cat(line, n, sizeof line, u);
+        }
+        dbg_log("tape %u %s %u: %s; speed %s", k + 1u, PAGE_NAME[st.page], st.bank[st.page] + 1u, line,
+                dbg_c2(st.speed[k], a));
+    }
+    st.sel = (uint8_t)sel;
+    ui.knob_all = 0;
+}
+
+static void knob_flush(void)                    /* a turn not logged yet: logged now, before the page or tape changes */
+{
+    if (dl.knob_at) {
+        dl.knob_at = 0;
+        dbg_page_values();
+    }
+}
+
+static void speed_turn(int32_t e)               /* the selected tape's speed (SHIFT: every tape's, each moved the
+                                                 * same), through 0 into reverse */
+{
+    uint32_t k;
+    for (k = 0; k < TP_DECKS; k++)
+        if (k == st.sel || ui.shift)
+            st.speed[k] = (int16_t)clamp(st.speed[k] + SPEED_STEP[cfg.step] * e, -200, 200);
+    if (ui.shift)
+        ui.knob_all = 1;
+    apply();
+    dl.knob_at = plat_ms();
+    ui.redraw = ui.redraw_set = 1;
+}
+
+/* EDIT's START or END (SHIFT: every tape's): a detent 10 ms of the tape (or a thousandth of it, on a long one), the
+ * steps growing as the square of a fast turn's detents; the loop kept at least 50 ms. The loop is the tape's (two
+ * decks with one tape share it). START moved, the tape goes to it (tp_seek: the old place fades out), so the new start
+ * is heard at once (a change cued: it starts there anyway); END moved, a head past it goes round to the start through
+ * the splice's fade (the engine's) */
+static void loop_turn(uint32_t d, int32_t e)
+{
+    uint32_t k, done = 0;
+    for (k = 0; k < TP_DECKS; k++) {
+        uint32_t r = st.tape[k];
+        int32_t len, rate = (int32_t)FL_LOOP_RATE, step, minl;
+        if ((k != st.sel && !ui.shift) || !eng.deck[k].loaded || (done >> r & 1u))
+            continue;
+        done |= 1u << r;
+        len = (int32_t)FL_LOOPS[r].len;
+        step = rate / 100 > len / 1000 ? rate / 100 : len / 1000;
+        step *= e * (e < 0 ? -e : e);
+        minl = rate / 20 > (int32_t)TP_MIN_LOOP ? rate / 20 : (int32_t)TP_MIN_LOOP;
+        if (len < 2 * minl)
+            continue;
+        if (d == D_START)
+            st.lstart[r] = (uint32_t)clamp((int32_t)st.lstart[r] + step, 0, (int32_t)st.lend[r] - minl);
+        else
+            st.lend[r] = (uint32_t)clamp((int32_t)st.lend[r] + step, (int32_t)st.lstart[r] + minl, len);
+    }
+    for (k = 0; k < TP_DECKS && d == D_START; k++)   /* (each deck on a tape whose start moved) */
+        if ((done >> st.tape[k] & 1u) && eng.deck[k].loaded && eng.deck[k].next_on == TP_CHANGE_NONE)
+            tp_seek(&eng, k, st.lstart[st.tape[k]]);
+    zoom.until = plat_ms() + 2000u;             /* the waveform zoomed in round it (the selected tape's) */
+    zoom.end = d == D_END;
+    if (ui.shift)
+        ui.knob_all = 1;
+    apply();
+    dl.knob_at = plat_ms();
+    ui.redraw = ui.redraw_set = 1;
+}
+
+static void knob_turn(uint32_t j, int32_t e)
+{
+    uint32_t d = dial(j), k;
+    if (d == D_NONE)
+        return;
+    if (d == D_SPEED) {
+        speed_turn(e);
+        return;
+    }
+    if (d == D_START || d == D_END) {
+        loop_turn(d, e);
+        return;
+    }
+    if (d == D_TIME) {                          /* the effects': the four tapes' own */
+        st.time_ms = (uint16_t)clamp(st.time_ms + 10 * e, 20, (int32_t)(fx_echo_max() * 1000.0f));
+    } else if (d >= D_FDBK) {
+        FXS(d) = (uint8_t)clamp(FXS(d) + 2 * e, 0, d == D_FDBK ? 105 : 100);   /* (FDBK past 100: the runaway) */
+    } else {                                    /* the tape's own; SHIFT: every tape's, each moved the same */
+        for (k = 0; k < TP_DECKS; k++)
+            if (k == st.sel || ui.shift)
+                st.set[k][d] = (uint8_t)clamp(st.set[k][d] + (d == S_PAN || d == S_FILTER ? 1 : 2) * e, 0, 100);
+        if (ui.shift)
+            ui.knob_all = 1;
+    }
+    apply();
+    dl.knob_at = plat_ms();
+    ui.redraw_set = 1;
+}
+
+static void select_tape(uint32_t k)
+{
+    char t[8];
+    if (k == st.sel)
+        return;
+    knob_flush();
+    st.sel = (uint8_t)k;
+    zoom.until = 0;                             /* (EDIT: the new tape's whole waveform) */
+    tape_word(t, k);
+    app_say(t, eng.deck[k].loaded ? FL_LOOPS[st.tape[k]].name : "NO TAPE");
+    dbg_log("tape %u selected", k + 1u);
+    ui.redraw = ui.redraw_head = ui.redraw_set = 1;
+}
+
+/* deck k onto the rack's tape r: CHANGE TAPE at once, or as the tape playing comes round its loop (cued: the
+ * cassette names the new one and its counter says CUED; a paused deck changes at once). Turned back to the tape
+ * playing, a cued change is called off. The deck keeps its own settings and plays on; the tape brings its own loop
+ * (tp_change: no gap, no click; the engine keeps the old loop till it changes) */
+static void change_tape(uint32_t k, uint32_t r)
+{
+    const tp_deck_t *d = &eng.deck[k];
+    uint32_t on = d->loaded ? d->tape.lba / FL_LBA_GAP - 1u : TP_NONE;   /* the tape the engine plays */
+    int when = cfg.change && st.play[k] && d->loaded ? TP_CHANGE_LOOP : TP_CHANGE_NOW;
+    if (r >= FL_NLOOPS || (r == st.tape[k] && d->loaded))
+        return;
+    st.tape[k] = (uint8_t)r;
+    if (r == on) {
+        tp_change(&eng, k, 0, 0, st.lstart[r], st.lend[r]);
+        dbg_log("tape %u: its change called off, on \"%s\" still", k + 1u, FL_LOOPS[r].name);
+    } else {
+        tp_tape_t t = fl_tape(r);
+        tp_change(&eng, k, &t, when, st.lstart[r], st.lend[r]);
+        dbg_log("tape %u onto \"%s\" (%u of %u) %s", k + 1u, FL_LOOPS[r].name, r + 1u, FL_NLOOPS,
+                when == TP_CHANGE_LOOP ? "as it comes round" : "at once");
+    }
+    apply();                                    /* (after tp_change: the new loop's ends) */
+    zoom.until = 0;
+    ui.redraw = ui.redraw_set = 1;
+}
+
+/* SHIFT + SELECT: the selected deck's tape through the rack (stopping at its ends), named on its cassette and the top
+ * line as the knob turns; the tape changes once the knob rests (PICK_MS: turning past tapes neither plays them nor
+ * reads them) */
+#define PICK_MS 330u
+static void pick_turn(int32_t e)
+{
+    char t[8], s[24], v[4];
+    uint32_t n = 0;
+    if (!FL_NLOOPS) {
+        app_say("NO TAPES", "");
+        return;
+    }
+    if (ui.picking && ui.pick_deck != st.sel)   /* (another deck selected mid-turn: the first one's goes) */
+        change_tape(ui.pick_deck, ui.pick);
+    if (!ui.picking || ui.pick_deck != st.sel) {
+        ui.pick_deck = st.sel;
+        ui.pick = st.tape[st.sel];
+        ui.picking = 1;
+    }
+    ui.pick = (uint8_t)clamp((int32_t)ui.pick + e, 0, (int32_t)FL_NLOOPS - 1);
+    ui.pick_at = plat_ms();
+    v[0] = (char)(ui.pick + 1u >= 10u ? '1' : '0' + ui.pick + 1u);
+    v[1] = (char)(ui.pick + 1u >= 10u ? '0' + (ui.pick + 1u) % 10u : 0);
+    v[2] = 0;
+    n = cat(s, n, sizeof s, v);
+    n = cat(s, n, sizeof s, "/");
+    v[0] = (char)(FL_NLOOPS >= 10u ? '1' : '0' + FL_NLOOPS);
+    v[1] = (char)(FL_NLOOPS >= 10u ? '0' + FL_NLOOPS % 10u : 0);
+    n = cat(s, n, sizeof s, v);
+    n = cat(s, n, sizeof s, " ");
+    cat(s, n, sizeof s, FL_LOOPS[ui.pick].name);
+    tape_word(t, st.sel);
+    app_say(t, s);
+    ui.redraw = 1;
+}
+
+static void page_say(void)                      /* the page, and which set of it (when it has more than one) */
+{
+    app_say(PAGE_NAME[st.page], PAGE_SETS[st.page] > 1u ? SET_NAME[st.page][st.bank[st.page]] : "");
+}
+
+static int32_t wrap(int32_t v, int32_t n) { return ((v % n) + n) % n; }
+
+static void tape_play(uint32_t k, int on)       /* one tape plays or pauses (the motor glides; it stays where it is) */
+{
+    char t[8];
+    tape_word(t, k);
+    if (!eng.deck[k].loaded) {
+        app_say(t, "NO TAPE");
+        return;
+    }
+    st.play[k] = (uint8_t)(on != 0);
+    apply();
+    app_say(t, on ? "PLAY" : "PAUSE");
+    dbg_log("tape %u %s", k + 1u, on ? "plays" : "pauses");
+    dl.next = plat_ms() + 1000u;                /* (a stat line a second in) */
+    ui.redraw = 1;
+}
+
+static void all_play(int on)                    /* every tape there is plays, or pauses */
+{
+    uint32_t k;
+    for (k = 0; k < TP_DECKS; k++)
+        if (eng.deck[k].loaded)
+            st.play[k] = (uint8_t)(on != 0);
+    apply();
+    app_say("ALL TAPES", on ? "PLAY" : "PAUSE");
+    dbg_log("SHIFT PLAY: all tapes %s", on ? "play" : "pause");
+    dl.next = plat_ms() + 1000u;
+    ui.redraw = 1;
+}
+
+static void tape_reverse(uint32_t k)            /* REVERSE: the same speed the other way (the motor glides round) */
+{
+    char t[8];
+    st.speed[k] = (int16_t)-st.speed[k];
+    apply();
+    tape_word(t, k);
+    app_say(t, st.speed[k] < 0 ? "REVERSE" : "FORWARD");
+    dbg_log("tape %u %s", k + 1u, st.speed[k] < 0 ? "reversed" : "forward again");
+    ui.redraw = ui.redraw_set = 1;
+}
+
+static void tape_mute(uint32_t k, int on)       /* a tape muted (its level, and so its sends, to 0) or not */
+{
+    char t[8];
+    st.mute[k] = (uint8_t)(on != 0);
+    apply();
+    tape_word(t, k);
+    app_say(t, on ? "MUTE" : "UNMUTE");
+    dbg_log("tape %u %s", k + 1u, on ? "muted" : "unmuted");
+    ui.redraw = 1;
+}
+
+/* the settings page (GLO): a row a setting; SELECT picks one, K1-K4 change it (ALGO does nothing there); GLO again, or
+ * a page's button, closes it, saving what changed. The rest (PLAY, PRESET, the keys) work on as ever */
+enum { ST_LIVE1, ST_LIVE2, ST_LIVE3, ST_DRAG, ST_MOTOR, ST_STEP, ST_WAVLOOPS, ST_CHANGE, ST_ACCENT,
+       ST_USB,                                  /* (drive.c's: the port, never saved) */
+       NST };
+#define CFG_ROWS 5                              /* the rows the page shows at once */
+
+static void settings_open(int on)
+{
+    if (!on == !ui.cfg_on)
+        return;
+    ui.cfg_on = (uint8_t)(on != 0);
+    if (on) {
+        knob_flush();
+        app_say("SETTINGS", "");
+    } else if (ui.cfg_dirty) {                  /* (the store's erase is sliced: the sound plays on) */
+        int err = plat_store_save(OBJ_SETTINGS, &cfg, sizeof cfg);
+        ui.cfg_dirty = 0;
+        app_say("SETTINGS", err ? "NOT SAVED" : "SAVED");
+        cfg_log(err ? "NOT SAVED" : "saved");
+    }
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    ui.redraw = ui.redraw_head = ui.redraw_set = ui.redraw_cfg = 1;
+}
+
+static void cfg_turn(int32_t e)                 /* the row's setting, a detent at a time (each stops at its ends) */
+{
+    uint32_t k;
+    switch (ui.cur) {
+    case ST_LIVE1:
+    case ST_LIVE2:
+    case ST_LIVE3:
+        cfg.live[ui.cur - ST_LIVE1] = (uint8_t)clamp((int32_t)cfg.live[ui.cur - ST_LIVE1] + e, 0, NLB - 1);
+        for (k = 0; k < TP_DECKS; k++)          /* (a key held as it changes takes up its new action, if it is one
+                                                 * that acts while held) */
+            st.held[k] &= (uint8_t)~(1u << (ui.cur - ST_LIVE1));
+        break;
+    case ST_DRAG:
+        cfg.drag_ds = (uint8_t)clamp((int32_t)cfg.drag_ds + 5 * e, 5, 80);
+        break;
+    case ST_MOTOR:
+        cfg.motor_ds = (uint8_t)clamp((int32_t)cfg.motor_ds + e, 0, 30);
+        break;
+    case ST_STEP:
+        cfg.step = (uint8_t)clamp((int32_t)cfg.step + e, 0, NSTEPS - 1);
+        break;
+    case ST_WAVLOOPS:                           /* (from a tape's next load: here, the next start) */
+        cfg.wav_loops = (uint8_t)clamp((int32_t)cfg.wav_loops + e, 0, 1);
+        break;
+    case ST_CHANGE:
+        cfg.change = (uint8_t)clamp((int32_t)cfg.change + e, 0, 1);
+        break;
+    case ST_USB:                                /* the port: not a setting kept (every start is a device) */
+        drv_switch((int)clamp((int32_t)drv.on + e, 0, 1));
+        ui.redraw_cfg = 1;
+        return;
+    default:
+        cfg.accent = (uint8_t)clamp((int32_t)cfg.accent + e, 0, NACCENTS - 1);
+        accent = ACCENT_RGB[cfg.accent];
+        ui.redraw_head = 1;
+    }
+    apply();
+    ui.cfg_dirty = ui.redraw_cfg = 1;
+}
+
+/* the keys: SHIFT the lowest and the highest (F3 and G5, either one), both at the mid light, both lit while either
+ * is held; then five keys a tape, its three live buttons (cfg.live: PLAY, DRAG and MUTE at first) on the first, third
+ * and fifth, the two between selecting it. Left to right they are tapes 1, 3, 2, 4: each half of the keyboard a
+ * column of the screen, its top tape first, so the top tapes have the black live buttons and the bottom ones the
+ * white: tape 1 F#3 .. A#3 (black live buttons; white G, A select), tape 3 C4 .. E4 (white C, D, E; black C#, D#),
+ * tape 2 F#4 .. A#4, tape 4 C5 .. E5. PLAY, MUTE and REVERSE toggle on a press; the others act while held. They are
+ * their tape's alone, SHIFT held or not. Lights: every tape's three at the mid light, the selected tape's lit; on
+ * every tape the engaged ones (playing, muted, reversed, held) flash, a step down in the off half. (B3, F4, B4, F5
+ * and F#5 unused, dark) */
+#define SHIFT_KEYS (1u << 0 | 1u << (NKEYS - 1u))
+static const uint8_t TAPE_KEY[TP_DECKS] = {1u, 13u, 7u, 19u};  /* its live button 1; 2 at +2, 3 at +4; select +1, +3 */
+
+static int live_on(uint32_t k, uint32_t i)      /* tape k's live button i engaged: playing, muted, reversed or held */
+{
+    switch (cfg.live[i]) {
+    case LB_PLAY:
+        return (int)(playing() >> k & 1u);
+    case LB_MUTE:
+        return st.mute[k] != 0;
+    case LB_REVERSE:
+        return st.speed[k] < 0;
+    default:
+        return (int)(st.held[k] >> i & 1u);
+    }
+}
+
+static int input(void)                          /* 1: a control was touched (a press, a turn, SHIFT down) */
+{
+    uint32_t btn = plat_buttons(), pressed = btn & ~ui.btn, keys = plat_keys(), kp = keys & ~ui.keys, k = st.sel, i;
+    int32_t e;
+    uint8_t shift = (keys & SHIFT_KEYS) != 0u;
+    int act = pressed != 0u || kp != 0u;
+    ui.keys = keys;
+    if (shift != ui.shift) {                    /* every cassette lit while it is held */
+        ui.shift = shift;
+        ui.redraw = ui.redraw_head = ui.redraw_set = 1;
+    }
+    if ((e = plat_enc(EN_SELECT)) != 0 && ui.cfg_on && !shift) {   /* SELECT: the settings page's row (it scrolls) */
+        ui.cur = (uint8_t)clamp((int32_t)ui.cur + e, 0, NST - 1);
+        if (ui.cur < ui.cfg_top)
+            ui.cfg_top = ui.cur;
+        else if (ui.cur >= ui.cfg_top + CFG_ROWS)
+            ui.cfg_top = (uint8_t)(ui.cur - CFG_ROWS + 1u);
+        ui.redraw_cfg = 1;
+        act = 1;
+    } else if (e != 0 && shift) {               /* SHIFT + SELECT: the selected deck's tape, through the rack */
+        pick_turn(e);
+        act = 1;
+    } else if (e != 0) {                        /* SELECT: the tape (of the encoders, only SELECT changes it) */
+        select_tape((uint32_t)wrap((int32_t)st.sel + e, TP_DECKS));
+        act = 1;
+    }
+    k = st.sel;
+    if (pressed >> B_PLAY & 1u) {               /* PLAY: the selected tape plays or pauses; SHIFT: every tape plays
+                                                 * (none was playing) or pauses (some were) */
+        if (shift)
+            all_play(playing() == 0u);
+        else
+            tape_play(k, !st.play[k]);
+    }
+    for (k = 0; k < TP_DECKS; k++) {            /* a tape's keys (not SHIFT's: they are the tape's alone) */
+        uint32_t b = TAPE_KEY[k];
+        if ((kp >> (b + 1u) & 1u) || (kp >> (b + 3u) & 1u))
+            select_tape(k);
+        for (i = 0; i < NLIVE; i++) {           /* its live buttons */
+            uint32_t at = b + 2u * i, a = cfg.live[i];
+            if (LB_HELD(a)) {                   /* DRAG, PUSH, THROW, DAMAGE: while held */
+                if ((keys >> at & 1u) != (st.held[k] >> i & 1u)) {
+                    char t[12];
+                    st.held[k] ^= (uint8_t)(1u << i);
+                    apply();
+                    if (st.held[k] >> i & 1u)
+                        ui.held_t[k][i] = plat_ms();
+                    else
+                        dbg_log("tape %u %s held %u ms (at x%s)", k + 1u, LB_NAME[a], plat_ms() - ui.held_t[k][i],
+                                dbg_c2((int32_t)(eng.deck[k].speed * 100.0f), t));
+                }
+            } else if (kp >> at & 1u) {         /* PLAY, MUTE, REVERSE: a press, on or off */
+                if (a == LB_PLAY)
+                    tape_play(k, !st.play[k]);
+                else if (a == LB_MUTE)
+                    tape_mute(k, !st.mute[k]);
+                else
+                    tape_reverse(k);
+            }
+        }
+    }
+    if ((e = plat_enc(EN_PRESET)) != 0) {       /* PRESET: its speed, through 0 into reverse; SHIFT: every tape's */
+        speed_turn(e);
+        act = 1;
+    }
+    if (pressed >> B_GLO & 1u)                  /* GLO: the settings page, or back */
+        settings_open(!ui.cfg_on);
+    for (k = 0; k < NPAGES; k++)                /* a page's button: its options under the tapes, for K1-K4 */
+        if (pressed >> PAGE_BTN[k] & 1u) {
+            settings_open(0);                   /* (the settings page closes on any page's button) */
+            if (st.page != k) {
+                knob_flush();
+                st.page = (uint8_t)k;
+                page_say();
+                dbg_page_values();
+                ui.redraw = ui.redraw_head = ui.redraw_set = 1;   /* (EDIT: the waveform in the cassettes' place) */
+            }
+        }
+    if ((e = plat_enc(EN_ALGO)) != 0 && ui.cfg_on) {   /* (the settings page: nothing; its row is SELECT's) */
+        act = 1;
+    } else if (e != 0) {                        /* ALGO: the page's next set of four, or the one before */
+        uint32_t b = (uint32_t)clamp((int32_t)st.bank[st.page] + e, 0, PAGE_SETS[st.page] - 1);
+        if (b != st.bank[st.page]) {
+            knob_flush();
+            st.bank[st.page] = (uint8_t)b;
+            page_say();
+            dbg_page_values();
+            ui.redraw_set = 1;
+        }
+        act = 1;
+    }
+    for (k = 0; k < 4u; k++)
+        if ((e = plat_enc((int)(EN_K1 + k))) != 0) {
+            if (ui.cfg_on)                      /* on the settings page, any of them turns its row's */
+                cfg_turn(e);
+            else
+                knob_turn(k, e);
+            act = 1;
+        }
+    if (pressed >> B_SAVE & 1u)
+        ui.save_t = plat_ms() | 1u;
+    if (ui.save_t) {
+        if (btn >> B_SAVE & 1u) {
+            if (plat_ms() - ui.save_t >= 1000u) {
+                ui.save_t = 0;
+                app_say("LOG", dbg_save("SAVE held") ? "NOT SAVED" : "SAVED");
+            }
+        } else {
+            ui.save_t = 0;
+            app_say("HOLD SAVE", "TO SAVE THE LOG");
+        }
+    }
+    ui.btn = btn;
+    {                                           /* the page's button lit, the other pages' dim; PLAY green while the
+                                                 * selected tape plays (SHIFT: while any does); the keys as above
+                                                 * (TAPE_KEY), the flash 2 Hz */
+        uint32_t use = 1u << B_SAVE | 1u << B_GLO | LED_PLAY_GREEN, lit, sk = SHIFT_KEYS, kl = shift ? sk : 0u,
+                 mid = shift ? 0u : sk, off = plat_ms() / 250u & 1u ? 0u : ~0u;
+        for (k = 0; k < NPAGES; k++)
+            use |= 1u << PAGE_BTN[k];
+        lit = (btn & use) | 1u << (ui.cfg_on ? B_GLO : PAGE_BTN[st.page]);
+        if (shift ? playing() != 0u : st.play[st.sel] && eng.deck[st.sel].loaded)
+            lit |= LED_PLAY_GREEN;
+        for (k = 0; k < TP_DECKS; k++) {        /* a tape's three: the selected tape's lit, the others' at the mid
+                                                 * light; an engaged one a step down in the flash's off half (lit to
+                                                 * the mid light, the mid light to dark) */
+            uint32_t b = TAPE_KEY[k], three = 1u << b | 1u << (b + 2u) | 1u << (b + 4u), en = 0;
+            for (i = 0; i < NLIVE; i++)
+                if (eng.deck[k].loaded && live_on(k, i))
+                    en |= 1u << (b + 2u * i);
+            if (k == st.sel) {
+                kl |= three & ~(en & off);
+                mid |= en & off;
+            } else {
+                mid |= three & ~(en & off);
+            }
+        }
+        plat_lights(lit, kl, use & ~lit, 0u, 2);
+        plat_lights_mid(0u, mid & ~kl);
+    }
+    return act;
+}
+
+void app_input_only(void) { (void)input(); }
+
+/* drawing: 1-pixel outlines */
+static void dot(int32_t x, int32_t y, uint16_t c) { cv_rect(x, y, 1, 1, c); }
+
+static int32_t rnd(float v) { return (int32_t)(v + (v >= 0.0f ? 0.5f : -0.5f)); }
+
+static void ring(int32_t cx, int32_t cy, int32_t r, uint16_t c)   /* a circle (the midpoint way) */
+{
+    int32_t x = r, y = 0, err = 1 - r;
+    while (x >= y) {
+        dot(cx + x, cy + y, c);
+        dot(cx + y, cy + x, c);
+        dot(cx - y, cy + x, c);
+        dot(cx - x, cy + y, c);
+        dot(cx - x, cy - y, c);
+        dot(cx - y, cy - x, c);
+        dot(cx + y, cy - x, c);
+        dot(cx + x, cy - y, c);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+static void line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)   /* Bresenham */
+{
+    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y0 - y1 : y1 - y0, sx = x0 < x1 ? 1 : -1,
+            sy = y0 < y1 ? 1 : -1, err = dx + dy;
+    for (;;) {
+        int32_t e2 = 2 * err;
+        dot(x0, y0, c);
+        if (x0 == x1 && y0 == y1)
+            break;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+static void round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t c)   /* corners of radius r */
+{
+    int32_t l = x + r, rt = x + w - 1 - r, t = y + r, b = y + h - 1 - r, px = r, py = 0, err = 1 - r;
+    cv_rect(l, y, w - 2 * r, 1, c);
+    cv_rect(l, y + h - 1, w - 2 * r, 1, c);
+    cv_rect(x, t, 1, h - 2 * r, c);
+    cv_rect(x + w - 1, t, 1, h - 2 * r, c);
+    while (px >= py) {                          /* the corners: quarter circles (the midpoint way, as ring) */
+        dot(rt + px, t - py, c);
+        dot(rt + py, t - px, c);
+        dot(l - px, t - py, c);
+        dot(l - py, t - px, c);
+        dot(l - px, b + py, c);
+        dot(l - py, b + px, c);
+        dot(rt + px, b + py, c);
+        dot(rt + py, b + px, c);
+        py++;
+        if (err < 0) {
+            err += 2 * py + 1;
+        } else {
+            px--;
+            err += 2 * (py - px) + 1;
+        }
+    }
+}
+
+static void packs(uint32_t k, float *rl, float *rr)   /* the packs' radii: the tape's area shared by the position */
+{
+    tp_deck_t *d = &eng.deck[k];
+    float f = d->loaded && d->tape.len ? (float)d->pos / (float)d->tape.len : 0.0f,
+          h = SPOOL_R * SPOOL_R, a = PACK_R * PACK_R - h;
+    f = fm_clampf(f, 0.0f, 1.0f);
+    *rl = fm_sqrtf(h + (1.0f - f) * a);
+    *rr = fm_sqrtf(h + f * a);
+}
+
+/* the tape off the outside of a pack (centre c, radius r1) to a roller (q, r2), on the line that has both on its
+ * right: t = the point it leaves the pack, the point it meets the roller */
+static void tangent(float cx, float cy, float r1, float qx, float qy, float r2, float *t)
+{
+    float dx = qx - cx, dy = qy - cy, dd = fm_sqrtf(dx * dx + dy * dy), ux = dx / dd, uy = dy / dd,
+          k = (r2 - r1) / dd, w = fm_sqrtf(1.0f - k * k), nx = k * ux - w * uy, ny = k * uy + w * ux;
+    if (k * ux + w * uy > nx) {
+        nx = k * ux + w * uy;
+        ny = k * uy - w * ux;
+    }
+    t[0] = cx - r1 * nx;
+    t[1] = cy - r1 * ny;
+    t[2] = qx - r2 * nx;
+    t[3] = qy - r2 * ny;
+}
+
+static void hub(int32_t cx, int32_t cy, float turns, uint16_t c)
+{
+    uint32_t i;
+    ring(cx, cy, (int32_t)SPOOL_R, c);          /* the spool the tape winds on */
+    ring(cx, cy, 4, c);                         /* its hole, three teeth turning in it */
+    for (i = 0; i < 3u; i++) {
+        float a = 6.2831853f * (turns + (float)i / 3.0f);
+        int32_t x = cx + rnd(fm_cosf(a) * 3.0f), y = cy + rnd(fm_sinf(a) * 3.0f);
+        dot(x, y, c);
+        dot(x + (x < cx ? 1 : x > cx ? -1 : 0), y + (y < cy ? 1 : y > cy ? -1 : 0), c);
+    }
+}
+
+/* a cassette (a deck's, and the boot screen's), its corner at x0, y0: the shell (its corners rounded, 5 px, ~4.6 mm
+ * on a real one), the tape (r: the packs' radii, their edges; 0: no tape) and its path, the rollers, the hubs (turns:
+ * their angles). The right side is the left mirrored, x -> 107 - x */
+static void cassette(int32_t x0, int32_t y0, const float *r, const float *turns, uint16_t ink, uint16_t tape)
+{
+    uint32_t i;
+    round_rect(x0, y0, 108, 68, 5, ink);
+    if (r) {                                    /* the tape: the packs, and its path */
+        for (i = 0; i < 2u; i++) {
+            int32_t bx = i ? x0 + 107 : x0, sg = i ? -1 : 1;
+            float t[4];
+            ring(bx + sg * HUB_X, y0 + HUB_Y, rnd(r[i]), tape);
+            tangent((float)HUB_X, (float)HUB_Y, r[i], (float)ROLL_X, (float)ROLL_Y, (float)ROLL_R, t);
+            line(bx + sg * rnd(t[0]), y0 + rnd(t[1]), bx + sg * rnd(t[2]), y0 + rnd(t[3]), tape);
+        }
+        cv_rect(x0 + ROLL_X, y0 + ROLL_Y + ROLL_R, 108 - 2 * ROLL_X, 1, tape);   /* along the bottom, past the heads */
+    }
+    for (i = 0; i < 2u; i++) {
+        int32_t bx = i ? x0 + 107 : x0, sg = i ? -1 : 1;
+        ring(bx + sg * ROLL_X, y0 + ROLL_Y, ROLL_R, ink);
+        hub(bx + sg * HUB_X, y0 + HUB_Y, turns[i], ink);
+    }
+}
+
+static void tri(int32_t x, int32_t y, int left, uint16_t c)   /* a play arrow, 9 high */
+{
+    int32_t i;
+    for (i = 0; i < 9; i++) {
+        int32_t w = (i <= 4 ? i : 8 - i) + 1;
+        cv_rect(left ? x + 5 - w : x, y + i, w, 1, c);
+    }
+}
+
+static void name_text(char *d, const char *s, int32_t w)   /* s in capitals, cut to fit w pixels (".." at a cut) */
+{
+    uint32_t n;
+    caps(d, s, 31u);
+    for (n = 0; d[n]; n++)
+        ;
+    if (text_w(&FONT_T, d) <= w)
+        return;
+    while (n > 1u) {
+        d[--n] = 0;
+        d[n - 1u] = '.';
+        if (n >= 2u)
+            d[n - 2u] = '.';
+        if (text_w(&FONT_T, d) <= w)
+            return;
+    }
+}
+
+/* a tape's state line (under its cassette, and under EDIT's waveform), at x .. xr, yb its top: an arrow (backwards: to
+ * the left), a pause sign (paused) or a square (playing at speed 0), the speed; at the right the counter, or MUTE */
+static void state_line(uint32_t k, int32_t x, int32_t xr, int32_t yb, uint16_t txt)
+{
+    const tp_deck_t *d = &eng.deck[k];
+    int32_t sp = st.speed[k];
+    char t[12];
+    if (!d->loaded || !st.play[k]) {
+        cv_rect(x, yb + 4, 2, 7, txt);
+        cv_rect(x + 4, yb + 4, 2, 7, txt);
+    } else if (sp != 0) {
+        tri(x, yb + 3, sp < 0, txt);
+    } else {
+        cv_rect(x, yb + 4, 7, 7, txt);
+    }
+    t[0] = 'x';
+    dbg_c2(sp < 0 ? -sp : sp, t + 1);
+    cv_text(x + 11, yb, &FONT_XS, t, txt);
+    if (st.mute[k]) {                           /* muted: that, where the counter was */
+        cv_text(xr - text_w(&FONT_XS, "MUTE"), yb, &FONT_XS, "MUTE", C_WARN);
+    } else if (d->next_on != TP_CHANGE_NONE) {  /* a change waiting (the tape playing comes round to it) */
+        cv_text(xr - text_w(&FONT_XS, "CUED"), yb, &FONT_XS, "CUED", C_SEL);
+    } else if (d->loaded) {
+        uint32_t ten = (uint32_t)d->pos / (d->tape.rate / 10u);
+        t[0] = (char)('0' + ten / 600u % 10u);
+        t[1] = ':';
+        t[2] = (char)('0' + ten / 100u % 6u);
+        t[3] = (char)('0' + ten / 10u % 10u);
+        t[4] = '.';
+        t[5] = (char)('0' + ten % 10u);
+        t[6] = 0;
+        cv_text(xr - text_w(&FONT_XS, t), yb, &FONT_XS, t, txt);
+    }
+}
+
+static void draw_deck(uint32_t k)
+{
+    tp_deck_t *d = &eng.deck[k];
+    uint32_t now = plat_ms();
+    const int32_t x0 = 6, y0 = 0;
+    int on = k == st.sel || ui.shift;           /* (SHIFT held: every tape the controls reach) */
+    uint16_t ink = now < ui.drop_until[k] ? C_WARN : on ? C_SEL : C_OUTLINE, tape = on ? C_TAPE_SEL : C_TAPE,
+             txt = on ? C_TEXT : C_LABEL;
+    char t[32];
+    cv_begin(CELL_W, CELL_H, C_BLACK);
+    {
+        float r[2];
+        if (d->loaded)
+            packs(k, &r[0], &r[1]);
+        cassette(x0, y0, d->loaded ? r : 0, ui.hub[k], ink, tape);
+    }
+    {                                           /* the name, on black where the packs run under it */
+        int32_t w, x;
+        name_text(t, d->loaded ? FL_LOOPS[ui.picking && k == ui.pick_deck ? ui.pick : st.tape[k]].name : "NO TAPE",
+                  96);                          /* (SHIFT + SELECT turning: the tape it would change to) */
+        w = text_w(&FONT_T, t);
+        x = x0 + 54 - w / 2;
+        cv_rect(x - 2, y0 + 2, w + 4, 9, C_BLACK);
+        cv_text(x, y0 + 1, &FONT_T, t, d->loaded ? txt : C_LABEL);
+    }
+    state_line(k, 6, 114, 69, txt);           /* under it */
+    cv_blit((k & 1u) * CELL_W, HEAD_H + (k >> 1) * CELL_H);
+}
+
+/* EDIT: the selected tape's waveform in place of the cassettes (240 x 168, four strips of 240 x 42). Its name, and the
+ * loop's length of the tape's; the waveform, each column the loudest sample with its RMS inside it (lighter), scaled to
+ * the tape's loudest; the loop's START and END in the accent, flagged at the top, the tape outside them faded; the
+ * head, a white line; its state line under it. While START or END turns: zoomed in round it (zoom), the times shown
+ * at the top right */
+#define WV_X ((240 - WAVE_W) / 2)
+#define WV_Y 36                                    /* the waveform: 36 .. 157, its middle 97 */
+#define WV_H 122
+#define C_WAVE C_TAPE_SEL
+#define C_WAVE_RMS RGB(226, 186, 138)
+#define C_WAVE_OUT RGB(58, 46, 36)                 /* outside the loop */
+#define C_WAVE_OUT_RMS RGB(86, 68, 52)
+
+static void draw_wave(void)
+{
+    const uint32_t k = st.sel, r = st.tape[k], rate = FL_LOOP_RATE;   /* (the deck's tape: a change cued, the new) */
+    const tp_deck_t *d = &eng.deck[k];
+    uint32_t len = d->loaded ? FL_LOOPS[r].len : 0u, s, c;
+    const int32_t mid = WV_Y + WV_H / 2, half = WV_H / 2 - 1;
+    int zoomed = len && zoom.until && zoom_view(r, zoom.end ? st.lend[r] : st.lstart[r]);
+    const uint8_t *pk = zoomed ? zoom.pk : wave.pk[r], *rm = zoomed ? zoom.rm : wave.rm[r];
+    float a0 = zoomed ? (float)zoom.at : 0.0f,                       /* the first sample shown, and columns a sample */
+          per = zoomed ? 1.0f / (float)zoom.per : len ? (float)WAVE_W / (float)len : 0.0f,
+          sc = (float)half / (float)(wave.top[r] ? wave.top[r] : 1u);
+    int32_t xs = WV_X + rnd(((float)st.lstart[r] - a0) * per), xe = WV_X + rnd(((float)st.lend[r] - a0) * per),
+            xh = d->tape.lba == fl_tape(r).lba ? WV_X + (int32_t)(((float)d->pos - a0) * per) : -1;   /* (its own) */
+    char t[40], v[12];
+    for (s = 0; s < 4u; s++) {
+        const int32_t y0 = HEAD_H + 42 * (int32_t)s;
+        cv_begin(240, 42, C_BLACK);
+        if (s == 0u) {                          /* the name; the loop's length, of the tape's */
+            int32_t w = 0;
+            if (zoomed) {                       /* the times shown */
+                uint32_t n = 0;
+                n = cat(t, n, sizeof t, "ZOOM ");
+                n = cat(t, n, sizeof t, dbg_c2((int32_t)(a0 * 100.0f / (float)rate + 0.5f), v));
+                n = cat(t, n, sizeof t, " TO ");
+                n = cat(t, n, sizeof t, dbg_c2((int32_t)((a0 + (float)WAVE_W / per) * 100.0f / (float)rate + 0.5f),
+                                               v));
+                cat(t, n, sizeof t, " S");
+                w = text_w(&FONT_T, t);
+                cv_text(234 - w, 4, &FONT_T, t, C_SEL);
+            } else if (len) {
+                uint32_t n = 0;
+                n = cat(t, n, sizeof t, "LOOP ");
+                n = cat(t, n, sizeof t, dbg_c2((int32_t)((float)(st.lend[r] - st.lstart[r]) * 100.0f / (float)rate +
+                                                         0.5f), v));
+                n = cat(t, n, sizeof t, " OF ");
+                n = cat(t, n, sizeof t, dbg_c2((int32_t)((float)len * 100.0f / (float)rate + 0.5f), v));
+                cat(t, n, sizeof t, " S");
+                w = text_w(&FONT_T, t);
+                cv_text(234 - w, 4, &FONT_T, t, C_LABEL);
+            }
+            name_text(t, len ? FL_LOOPS[r].name : "NO TAPE", 228 - w - 10);
+            cv_text(6, 4, &FONT_T, t, len ? C_TEXT : C_LABEL);
+        }
+        if (len) {
+            cv_rect(WV_X, mid - y0, WAVE_W, 1, C_RULE);   /* the middle */
+            for (c = 0; c < WAVE_W; c++) {
+                float at = a0 + ((float)c + 0.5f) / per;
+                int in = at >= (float)st.lstart[r] && at < (float)st.lend[r];
+                int32_t hp = rnd((float)pk[c] * sc), hr = rnd((float)rm[c] * sc);
+                if (hp > half)
+                    hp = half;
+                if (hr > hp)
+                    hr = hp;
+                if (hp)
+                    cv_rect(WV_X + (int32_t)c, mid - hp - y0, 1, 2 * hp + 1, in ? C_WAVE : C_WAVE_OUT);
+                if (hr)
+                    cv_rect(WV_X + (int32_t)c, mid - hr - y0, 1, 2 * hr + 1, in ? C_WAVE_RMS : C_WAVE_OUT_RMS);
+            }
+            /* START and END: a line each, a flag at the top pointing into the loop */
+            for (c = 0; c < 2u; c++) {          /* (zoomed: those in view) */
+                int32_t x = c ? xe : xs, i;
+                if (x < WV_X || x > WV_X + WAVE_W)
+                    continue;
+                cv_rect(x, WV_Y - 4 - y0, 1, WV_H + 8, C_SEL);
+                for (i = 0; i < 4; i++)
+                    cv_rect(c ? x - 4 + i : x + 1, WV_Y - 4 + i - y0, 4 - i, 1, C_SEL);
+            }
+            if (xh >= WV_X && xh < WV_X + WAVE_W)
+                cv_rect(xh, WV_Y - y0, 1, WV_H, C_TEXT);   /* the head */
+        } else if (s == 1u || s == 2u) {
+            cv_text((240 - text_w(&FONT_T, "NO TAPE")) / 2, mid - 6 - y0, &FONT_T, "NO TAPE", C_LABEL);
+        }
+        if (s == 3u)
+            state_line(k, 6, 234, WV_Y + WV_H + 6 - y0, C_TEXT);
+        cv_blit(0, (uint32_t)y0);
+    }
+}
+
+static void draw_head(void)
+{
+    uint32_t now = plat_ms(), k;
+    int32_t x = 6, r = 234, l = 234 + 8;
+    char t[16];
+    cv_begin(240, HEAD_H, C_BLACK);
+    if (now < ui.msg_until) {
+        x = cv_text(x, 1, &FONT_T, ui.msg[0], C_TEXT);
+        x = cv_text(x + 6, 1, &FONT_T, ui.msg[1], C_SEL);
+    } else if (ui.cfg_on) {
+        x = cv_text(x, 1, &FONT_T, "SETTINGS", C_SEL);
+    } else if (ui.shift) {
+        x = cv_text(x, 1, &FONT_T, "SHIFT: ALL TAPES", C_SEL);
+    } else {                                    /* the tape; the page's set, when it has more than one (it stays) */
+        tape_word(t, st.sel);
+        x = cv_text(x, 1, &FONT_T, t, C_LABEL);
+        if (PAGE_SETS[st.page] > 1u)
+            x = cv_text(x + 8, 1, &FONT_T, SET_NAME[st.page][st.bank[st.page]], C_SEL);
+    }
+    if (ui.cfg_on) {                            /* the settings page: how to use it, on the right */
+        static const char HINT[] = "SELECT: CHOOSE  K1: CHANGE";
+        r = 234 - text_w(&FONT_T, HINT);
+        if (x + 8 <= r)
+            cv_text(r, 1, &FONT_T, HINT, C_LABEL);
+        cv_blit(0, 0);
+        return;
+    }
+    for (k = 0; k < NPAGES; k++)                /* the pages' room on the right */
+        l -= text_w(&FONT_T, PAGE_NAME[k]) + 8;
+    if (x + 8 <= l)                             /* (a long message has the line to itself) */
+        for (k = NPAGES; k-- > 0u;) {           /* the pages, right to left: the one shown orange */
+            r -= text_w(&FONT_T, PAGE_NAME[k]);
+            cv_text(r, 1, &FONT_T, PAGE_NAME[k], k == st.page ? C_SEL : C_LABEL);
+            r -= 8;
+        }
+    if (drops_total() && r - 3 >= x + 2)        /* dropouts since the start */
+        cv_rect(r - 3, 5, 5, 5, C_WARN);
+    cv_blit(0, 0);
+}
+
+/* the settings page: a row each (240 x 42, a canvas), its name (the chosen one's in the accent, a bar beside it), what
+ * it does on the right, its value under the name; a line at the foot */
+static void draw_cfg(void)
+{
+    static const char *const NAME[NST] = {"LIVE BUTTON 1", "LIVE BUTTON 2", "LIVE BUTTON 3", "DRAG AND PUSH",
+                                          "MOTOR", "SPEED STEP", "WAV LOOPS", "CHANGE TAPE", "ACCENT", "USB PORT"};
+    static const char *const LB_DESC[NLB] = {"Plays or pauses", "Mutes, or back", "Held: slows to a stop",
+                                             "Held: speeds up to x2", "Turns the tape round", "Held: all into the echo",
+                                             "Held: dropouts, snags"};
+    const int32_t y0 = HEAD_H + 2, rows_h = 42 * CFG_ROWS;
+    uint32_t s, i;
+    for (s = 0; s < CFG_ROWS; s++) {
+        char t[16];
+        const char *desc = "", *unit = "";
+        int on;
+        int32_t w, ta, tb;
+        uint16_t c = C_TEXT;
+        i = ui.cfg_top + s;
+        on = i == ui.cur;
+        switch (i) {
+        case ST_LIVE1:
+        case ST_LIVE2:
+        case ST_LIVE3:
+            caps(t, LB_NAME[cfg.live[i - ST_LIVE1]], 15u);
+            desc = LB_DESC[cfg.live[i - ST_LIVE1]];
+            break;
+        case ST_DRAG:
+        case ST_MOTOR: {                        /* seconds a speed unit, to tenths */
+            uint32_t v = i == ST_DRAG ? cfg.drag_ds : cfg.motor_ds;
+            t[0] = (char)('0' + v / 10u);
+            t[1] = '.';
+            t[2] = (char)('0' + v % 10u);
+            t[3] = 0;
+            unit = "S";
+            desc = i == ST_DRAG ? "Time from x1 to a stop" : v ? "Play, pause, speed glide" : "No glide: at once";
+            break;
+        }
+        case ST_STEP:
+            dbg_c2(SPEED_STEP[cfg.step], t);
+            desc = "PRESET and SPEED, a click";
+            break;
+        case ST_WAVLOOPS:
+            caps(t, cfg.wav_loops ? "ON" : "OFF", 15u);
+            desc = cfg.wav_loops ? "Loads a WAV's loop points" : "Loads the whole tape";
+            break;
+        case ST_CHANGE:
+            caps(t, cfg.change ? "AT LOOP" : "AT ONCE", 15u);
+            desc = cfg.change ? "As the loop comes round" : "As SHIFT+SELECT rests";
+            break;
+        case ST_USB:
+            caps(t, drv.on ? "STICK" : "COMPUTER", 15u);
+            desc = drv.on ? drv.status : "A computer's, every start";
+            break;
+        default:
+            caps(t, ACCENT_NAME[cfg.accent], 15u);
+            c = C_SEL;
+            desc = "The highlight colour";
+        }
+        cv_begin(240, 42, C_BLACK);
+        if (on)
+            cv_rect(4, 5, 3, 31, C_SEL);
+        cv_text(14, 5, &FONT_T, NAME[i], on ? C_SEL : C_LABEL);
+        cv_text(232 - text_w(&FONT_XS, desc), 2, &FONT_XS, desc, C_OUTLINE);
+        w = cv_text(14, 15, &FONT_M, t, c);
+        if (*unit)
+            cv_text(w + 1, 25, &FONT_T, unit, C_LABEL);
+        cv_rect(4, 41, 232, 1, C_RULE);
+        /* the scroll bar on the right: a line the rows' height, thicker where the rows shown are among all of them */
+        ta = rows_h * (int32_t)ui.cfg_top / NST - 42 * (int32_t)s;
+        tb = rows_h * ((int32_t)ui.cfg_top + CFG_ROWS) / NST - 42 * (int32_t)s;
+        cv_rect(238, 0, 1, 42, C_RULE);
+        if (ta < 42 && tb > 0)
+            cv_rect(237, ta < 0 ? 0 : ta, 3, (tb > 42 ? 42 : tb) - (ta < 0 ? 0 : ta), C_OUTLINE);
+        cv_blit(0, (uint32_t)(y0 + 42 * (int32_t)s));
+    }
+    cv_begin(240, 240 - y0 - rows_h, C_BLACK);
+    {
+        static const char FOOT[] = "GLO: BACK TO THE TAPES";
+        cv_text((240 - text_w(&FONT_T, FOOT)) / 2, 1, &FONT_T, FOOT, C_LABEL);
+    }
+    cv_blit(0, (uint32_t)(y0 + rows_h));
+}
+
+/* the set of four shown, in two halves (the canvas is a cassette's): each a name, a value, a bar (PAN and SPEED:
+ * from the middle); a page with more than one set has a tick for each on the right, the one shown orange */
+static void draw_set(void)
+{
+    uint32_t h, j, n = PAGE_SETS[st.page];
+    for (h = 0; h < 2u; h++) {
+        cv_begin(120, SET_H, C_BLACK);
+        cv_rect(h ? 0 : 6, 1, 114, 1, C_RULE);
+        for (j = 2u * h; j < 2u * h + 2u; j++) {
+            int32_t x = 6 + 58 * (int32_t)j - 120 * (int32_t)h, w;
+            uint32_t d = dial(j);
+            char t[12];
+            const char *u;
+            float f;
+            if (d == D_NONE)                    /* (an empty place) */
+                continue;
+            knob_text(j, t, &u);
+            cv_text(x, 6, &FONT_T, DIAL_NAME[d], C_LABEL);
+            w = cv_text(x, 17, &FONT_M, t, C_TEXT);
+            if (*u)
+                cv_text(w + 1, 27, &FONT_T, u, C_LABEL);
+            cv_rect(x, 46, 52, 2, C_RULE);
+            f = knob_frac(j);
+            if (d == S_PAN || d == S_FILTER || d == D_SPEED) {   /* from the middle (marked), left below it */
+                int32_t b = rnd(26.0f * f);
+                cv_rect(x + 26, 44, 1, 6, C_LABEL);
+                cv_rect(b < 0 ? x + 26 + b : x + 26, 46, b < 0 ? -b : b, 2, C_SEL);
+            } else {
+                cv_rect(x, 46, rnd(52.0f * f), 2, C_SEL);
+            }
+        }
+        if (h && n > 1u)                        /* the sets: a tick each, top to bottom */
+            for (j = 0; j < n; j++)
+                cv_rect(j == st.bank[st.page] ? 113 : 116, 20 + 7 * (int32_t)j - 3 * ((int32_t)n - 1),
+                        j == st.bank[st.page] ? 7 : 4, 2, j == st.bank[st.page] ? C_SEL : C_OUTLINE);
+        cv_blit(120u * h, SET_Y);
+    }
+}
+
+/* the boot screen (APP_SPLASH): FLUTTER, and under it a cassette as a deck's. The platform shows it as it starts
+ * (before app_init); once the main loop runs the cassette plays on, its motor gliding up to speed, for BOOT_MS, then
+ * the UI. A control touched ends it at once (and does what it does) */
+#define BOOT_MS 2500u
+#define BOOT_TITLE_Y 61                            /* (FONT_L's capitals: its rows 4 .. 26) */
+#define BOOT_X ((240 - 108) / 2)
+#define BOOT_Y 107
+#define BOOT_PACK 0.35f                            /* the share of the tape on the right */
+
+static struct {
+    uint8_t on;                                 /* 1: drawn (app_splash), 2: playing on (the main loop) */
+    uint32_t t0, drawn_at, last;
+    float hub[2];
+} bootscr;
+
+static void boot_cassette(void)
+{
+    const float h = SPOOL_R * SPOOL_R, a = PACK_R * PACK_R - h;
+    float r[2];
+    r[0] = fm_sqrtf(h + (1.0f - BOOT_PACK) * a);
+    r[1] = fm_sqrtf(h + BOOT_PACK * a);
+    cv_begin(108, 68, C_BLACK);
+    cassette(0, 0, r, bootscr.hub, C_SEL, C_TAPE_SEL);
+    cv_blit(BOOT_X, BOOT_Y);
+}
+
+static void boot_draw(void)                        /* all of it, on black */
+{
+    static const char NAME[] = "FLUTTER";
+    char c[2] = {0, 0};
+    int32_t w = 0, x, i;
+    for (i = 0; NAME[i]; i++) {                 /* the name, its letters spaced out */
+        c[0] = NAME[i];
+        w += text_w(&FONT_L, c) + (NAME[i + 1] ? 6 : 0);
+    }
+    cv_begin(240, 36, C_BLACK);
+    for (x = (240 - w) / 2, i = 0; NAME[i]; i++) {
+        c[0] = NAME[i];
+        x = cv_text(x, 0, &FONT_L, c, C_SEL) + 6;
+    }
+    cv_blit(0, BOOT_TITLE_Y);
+    boot_cassette();
+    cv_begin(240, 16, C_BLACK);                 /* BETA under it, as every build is for now (D7) */
+    cv_text((240 - text_w(&FONT_XS, "BETA")) / 2, 0, &FONT_XS, "BETA", C_LABEL);
+    cv_blit(0, BOOT_Y + 68 + 14);
+}
+
+void app_splash(void)
+{
+    cfg_load();                                 /* (the accent colour, before the first thing drawn) */
+    accent = ACCENT_RGB[cfg.accent];
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    boot_draw();
+    bootscr.on = 1;
+}
+
+static int boot_frame(uint32_t now, int touched)    /* 1: the boot screen is still up (the UI not drawn) */
+{
+    float dt = (float)(now - bootscr.last) * 0.001f, v;
+    uint32_t i;
+    if (touched || now - bootscr.t0 >= BOOT_MS) {
+        bootscr.on = 0;
+        dbg_log("boot screen %s", touched ? "skipped" : "done");
+        lcd_fill(0, 0, 240, 240, C_BLACK);
+        ui.redraw = ui.redraw_head = ui.redraw_set = 1;
+        return 0;
+    }
+    bootscr.last = now;
+    if (dt > 0.1f)
+        dt = 0.1f;
+    v = (float)(now - bootscr.t0) * (1.0f / 600.0f);   /* the motor up to speed over 0.6 s */
+    v = (v < 1.0f ? v : 1.0f) * dt * (51.2f / 6.2831853f);
+    for (i = 0; i < 2u; i++) {                  /* (as app_frame turns a deck's: the fuller pack slower) */
+        const float h = SPOOL_R * SPOOL_R, a = PACK_R * PACK_R - h;
+        bootscr.hub[i] -= v / fm_sqrtf(h + (i ? BOOT_PACK : 1.0f - BOOT_PACK) * a);
+        if (bootscr.hub[i] < -1.0f)
+            bootscr.hub[i] += 1.0f;
+    }
+    if (now - bootscr.drawn_at >= 33u) {
+        bootscr.drawn_at = now;
+        boot_cassette();
+    }
+    return 1;
+}
+
+void app_ui_init(void)
+{
+    if (bootscr.on == 1) {                      /* the boot screen up: it plays on (drawn again: the host simulator
+                                                 * has cleared the screen, the device has the same pixels) */
+        bootscr.on = 2;
+        bootscr.t0 = bootscr.last = bootscr.drawn_at = plat_ms();
+        boot_draw();
+        return;
+    }
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    if (bootscr.on) {                           /* (a platform screen came and went while it played) */
+        boot_draw();
+        return;
+    }
+    ui.redraw = ui.redraw_head = ui.redraw_set = 1;
+}
+
+void app_frame(void)
+{
+    static uint32_t last_ms;
+    uint32_t t0 = plat_ticks24(), now = plat_ms(), k, moving = 0;
+    float dt = (float)(now - last_ms) * 0.001f;
+    int touched;
+    last_ms = now;
+    if (dt > 0.1f)
+        dt = 0.1f;
+    touched = input();
+    stream_pump();
+    wave_step();                                /* (the waveforms: a page a frame till all are read) */
+    dbg_console();
+    dbg_tick();
+    drv_tick();                                 /* (the stick's probe: the host's news, the test's commands) */
+    ann_tick(now);
+    if (bootscr.on && boot_frame(now, touched))
+        return;
+    if (wave.news) {                            /* the selected deck's tape's waveform read: shown whole */
+        if (wave.news >> st.tape[st.sel] & 1u)
+            ui.redraw = 1;
+        wave.news = 0;
+    }
+    if (ui.picking && now - ui.pick_at >= PICK_MS) {   /* SHIFT + SELECT at rest: the tape changes */
+        ui.picking = 0;
+        change_tape(ui.pick_deck, ui.pick);
+        ui.redraw = 1;
+    }
+    {
+        uint8_t cued = 0;                       /* a cued change come (or called off): its counter again */
+        for (k = 0; k < TP_DECKS; k++)
+            if (eng.deck[k].next_on != TP_CHANGE_NONE)
+                cued |= (uint8_t)(1u << k);
+        if (cued != ui.cued) {
+            ui.cued = cued;
+            ui.redraw = 1;
+        }
+    }
+    for (k = 0; k < TP_DECKS; k++) {
+        float s = eng.deck[k].speed, rl, rr, v;
+        uint32_t i;
+        packs(k, &rl, &rr);
+        v = s * dt * (51.2f / 6.2831853f);      /* 4.76 cm/s at this scale (px), over 2 pi: turns = v / r */
+        ui.hub[k][0] -= v / rl;                 /* anticlockwise, as a cassette's reels turn playing forwards */
+        ui.hub[k][1] -= v / rr;
+        for (i = 0; i < 2u; i++)
+            if (ui.hub[k][i] > 1.0f || ui.hub[k][i] < -1.0f)
+                ui.hub[k][i] -= (float)(int32_t)ui.hub[k][i];
+        if (fm_fabsf(s) > 0.001f)
+            moving = 1;
+        if (eng.deck[k].underruns != ui.drop_seen[k]) {
+            ui.drop_seen[k] = eng.deck[k].underruns;
+            ui.drop_until[k] = now + 1000u;
+            ui.redraw = ui.redraw_head = 1;
+        }
+    }
+    if (ui.msg_until && now >= ui.msg_until) {
+        ui.msg_until = 0;
+        ui.redraw_head = 1;
+    }
+    if (zoom.until && now >= zoom.until) {     /* EDIT's zoom over: the whole tape again */
+        zoom.until = 0;
+        ui.redraw = 1;
+    }
+    if (ui.redraw_head) {
+        ui.redraw_head = 0;
+        ui.head_at = now;
+        draw_head();
+    }
+    if (ui.cfg_on) {                            /* the settings page, in place of the tapes */
+        if (ui.redraw_cfg) {
+            ui.redraw_cfg = 0;
+            draw_cfg();
+        }
+    } else {
+        if (st.page == PG_EDIT) {               /* EDIT: the selected tape's waveform in place of the cassettes */
+            if (ui.redraw || (fm_fabsf(eng.deck[st.sel].speed) > 0.001f && now - ui.drawn_at >= 33u)) {
+                ui.redraw = 0;
+                ui.drawn_at = now;
+                draw_wave();
+            }
+        } else if (ui.redraw || (moving && now - ui.drawn_at >= 33u)) {
+            ui.redraw = 0;
+            ui.drawn_at = now;
+            for (k = 0; k < TP_DECKS; k++)
+                draw_deck(k);
+        }
+        if (ui.redraw_set) {
+            ui.redraw_set = 0;
+            draw_set();
+        }
+    }
+    stream_pump();
+    t0 = plat_ticks24() - t0;
+    if (t0 > dl.frame_max)
+        dl.frame_max = t0;
+}

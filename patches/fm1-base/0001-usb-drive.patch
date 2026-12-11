@@ -1,0 +1,580 @@
+--- a/device/plat_fm1.c
++++ b/device/plat_fm1.c
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: MPL-2.0
+- * Copyright (C) 2026 Charles Vestal */
++ * Copyright (C) 2026 Charles Vestal
++ * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": the USB stick (plat_drive_* on felucca-bsp's
++ * usb_drive_*; plat_usb_host_state USBH_DRIVE) */
+ /* fm1-base on the FM-1: plat.h over felucca-bsp's chip and board layers, the panel map, the USB rings and storage.
+  * Part of the unity build (unity.c), after usb.c, storage.c and panel.c. */
+ 
+@@ -602,7 +604,16 @@
+ 
+ #if FELUCCA_USB_HOST                              /* (felucca-bsp's UH_MSG_* are USBH_MSG_*, in order) */
+ void plat_usb_host(int on) { usb_host_switch((uint32_t)(on != 0)); }
+-int plat_usb_host_state(void) { return !usb_host_active() ? USBH_OFF : usb_host_connected() ? USBH_CONNECTED : USBH_LOOKING; }
++int plat_usb_host_state(void)
++{
++    if (!usb_host_active())
++        return USBH_OFF;
++#if FELUCCA_USB_HOST_MSC
++    if (usb_host_drive())
++        return USBH_DRIVE;                        /* (flutter) */
++#endif
++    return usb_host_connected() ? USBH_CONNECTED : USBH_LOOKING;
++}
+ int plat_usb_host_msg(void) { return (int)usb_host_message(); }
+ void plat_usb_host_raw(int on) { usb_host_raw((uint32_t)(on != 0)); }
+ int plat_usb_host_rx(uint32_t *pkt) { return usb_host_rx(pkt); }
+@@ -620,6 +631,14 @@
+     midi_usb_lost = 0;
+     return 1;
+ }
++#if FELUCCA_USB_HOST_MSC                          /* (flutter) the stick: felucca-bsp's usb_drive_* (its UD_E_* are DRIVE_E_*) */
++uint32_t plat_drive_sectors(void) { return usb_drive_sectors(); }
++const char *plat_drive_name(void) { return usb_drive_name(); }
++int plat_drive_read(uint32_t sector, void *buf, uint32_t n) { return usb_drive_read(sector, buf, n); }
++int plat_drive_write(uint32_t sector, const void *buf, uint32_t n) { return usb_drive_write(sector, buf, n); }
++void plat_drive_info(uint32_t *c) { usb_drive_counts(c); }
++uint32_t plat_drive_trace(const uint32_t **ev) { return usb_drive_trace(ev); }
++#endif
+ #ifdef APP_USB_HOST_NAME                        /* (built for an app that shows it: another's image stays as it was) */
+ #if FELUCCA_USB_HOST
+ const char *plat_usb_host_name(void) { return usb_host_name(); }
+--- a/device/unity.c
++++ b/device/unity.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: MPL-2.0
+- * Copyright (C) 2026 Charles Vestal */
++ * Copyright (C) 2026 Charles Vestal
++ * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": FM1B_USB_DRIVE (a USB stick's files) */
+ /* An fm1-base firmware for the M-VAVE FM-1: one compilation unit for the platform and the app
+  * (Felucca's layout: the chip and board layers are header-only, so everything that touches them is here).
+  * An app's heavy code (its DSP) may be separate units at -O2 (fm1.toml: o2); this one is -Os. Order matters.
+@@ -47,6 +48,8 @@
+  *                           (wifi_own.c un_*, wifi/wifi_usbnet.h; plat_usb_net_*)
+  *   FM1B_SD 0               a microSD card on the LCD's SPI1 and its FAT files (fm1.toml sd = true: sd.c, lib/sd_fs.c,
+  *                           lib/fatfs; felucca-bsp's fm1_sd_hw.h)
++ *   FM1B_USB_DRIVE 0        (flutter) a USB stick's FAT files while the port is a host (fm1.toml usb_drive = true, with
++ *                           usb_host: felucca-bsp's FELUCCA_USB_HOST_MSC, lib/sd_fs.c; plat_drive_*)
+  *   FM1B_CARDS 0            card samples from the SD card (fm1.toml card_samples = true: lib/cards, docs/CARD-SAMPLES.md;
+  *                           needs FM1B_SD)
+  *   FM1B_BACKUP 0           backup and restore of the app's objects over USB (fm1.toml backup = true: backup.c)
+@@ -267,6 +270,10 @@
+ #define FM1B_USB_HOST 0
+ #endif
+ #define FELUCCA_USB_HOST FM1B_USB_HOST /* the USB MIDI host (plat_usb_host) */
++#ifndef FM1B_USB_DRIVE
++#define FM1B_USB_DRIVE 0
++#endif
++#define FELUCCA_USB_HOST_MSC (FM1B_USB_HOST && FM1B_USB_DRIVE) /* (flutter) a USB stick on the host (plat_drive_*) */
+ #if defined APP_USB_HOST_NAME && FM1B_USB_HOST
+ #define FELUCCA_USB_HOST_NAME 1      /* the device's product string (plat_usb_host_name) */
+ #endif
+@@ -533,7 +540,9 @@
+ #endif
+ #if FM1B_SD
+ #include "sd.c"                   /* the card: plat_sd_read / _write (on SPI1 between the LCD's transfers) */
+-#include "sd_fs.c"                /* its files: FatFs, plat_sd_start */
++#endif
++#if FM1B_SD || FM1B_USB_DRIVE
++#include "sd_fs.c"                /* its files: FatFs, plat_sd_start; (flutter) the stick's, plat_drive_start */
+ #endif
+ #if FM1B_BACKUP
+ #include "backup.c"               /* backup and restore of the app's objects over USB (tools/fm1_backup.py) */
+--- a/host/plat_host.c
++++ b/host/plat_host.c
+@@ -1,5 +1,8 @@
+ /* SPDX-License-Identifier: MPL-2.0
+- * Copyright (C) 2026 Charles Vestal */
++ * Copyright (C) 2026 Charles Vestal
++ * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": a USB stick on the host's port (usb_drive:
++ * plat_drive_*, an image file; the script's "usbh stick FILE", FM1B_DRIVE_IMAGE; expect drive, drive_reads,
++ * drive_writes) */
+ /* fm1-base on the host: the whole app (UI, engine, saved state) against a simulated FM-1 driven by a script.
+  * Audio goes to a WAV, the screen to PNGs, the lights to text, MIDI out to a log. The device-only
+  * parts (the BSP, USB, update, flash driver) are replaced by plat.h implemented here. (From X0X's x0x_host, by way
+@@ -85,6 +88,12 @@
+  *   usbh plug NAME [in|out|nomidi] | usbh unplug   (usb_host) a USB-MIDI device on the port while it is a host
+  *                                (plat_usb_host): both ways, input or output only, or none; _ in NAME is a space (its
+  *                                product string, plat_usb_host_name); connected 150 ms after it is plugged in
++ *   usbh stick FILE              (flutter; usb_drive) a USB stick on the port instead: FILE its image (a whole stick or
++ *                                a bare FAT volume; FM1B_DRIVE_IMAGE: one there from the start), found 150 ms after it
++ *                                is plugged in while the port is a host (USBH_MSG_DRIVE; a file that does not open:
++ *                                USBH_MSG_NODRIVE); "usbh unplug" pulls it (USBH_MSG_LOST). Its commands stall as
++ *                                FM1B_HOST_DRIVE_CMD_US and FM1B_HOST_DRIVE_SECTOR_US say (expect drive: plat_drive_state;
++ *                                drive_reads, drive_writes: sectors)
+  *   usbh midi B0 B1 B2 | usbh clock N [MS]   its MIDI in (PORT_USB), its clocks. While the port is a host there is no
+  *                                computer: "midi USB" and "clock" are dropped, nothing goes out to it; what goes to
+  *                                the device: expect_out USBH ..., expect usbh_out, usbh_clocks (expect usbh: USBH_*)
+@@ -447,18 +456,67 @@
+ #ifndef FM1B_USB_HOST
+ #define FM1B_USB_HOST 0
+ #endif
++#ifndef FM1B_USB_DRIVE
++#define FM1B_USB_DRIVE 0                        /* (flutter) */
++#endif
++#ifndef FM1B_SD
++#define FM1B_SD 0                               /* (flutter) (lib/sd_fs.c takes an undefined one for the card's) */
++#endif
+ #define USBH_CONNECT_MS 150u
+ #define TO_USBH_SIM (1u << 5)                  /* (the out log's tag: sent to the host's device, not to a computer) */
+ static struct {
+     uint8_t want, on, plugged, midi_in, midi_out, conn, msg, lost, said;
+     uint8_t raw;                                /* plat_usb_host_raw: the device's packets to plat_usb_host_rx, unfiltered */
++    uint8_t stick, drive;                       /* (flutter) a stick plugged in (its image uhs_img); found, ready */
+     uint32_t t_plug, in, out, clocks, sysex;
+     uint32_t raw_q[64], raw_w, raw_r;
+     char name[32];
+ } uhs;
++/* (flutter) the stick: its image, open while it is found (uhs.drive), its sectors, what moved */
++static char uhs_img[1024];
++static FILE *uhs_f;
++static uint32_t uhs_n;
++#if FM1B_USB_DRIVE
++static uint32_t uhs_reads, uhs_writes;
++#endif
++static void usbh_stick_close(void)
++{
++    if (uhs_f)
++        fclose(uhs_f);
++    uhs_f = 0;
++    uhs_n = 0;
++    uhs.drive = 0;
++}
++static int usbh_stick_open(void)                /* found: 1 its image opened (whole 512-byte sectors), 0 not */
++{
++    usbh_stick_close();
++#ifndef PLAT_WEB
++    if (uhs_img[0] && (uhs_f = fopen(uhs_img, "r+b")) != 0) {
++        fseek(uhs_f, 0, SEEK_END);
++        uhs_n = (uint32_t)(ftell(uhs_f) / 512);
++    }
++#endif
++    if (!uhs_n)
++        usbh_stick_close();
++    uhs.drive = uhs_n != 0;
++    return uhs.drive;
++}
+ static void usbh_step(void)                     /* the mode and the connection, as the host's task moves them */
+ {
++#ifndef PLAT_WEB
++    static uint8_t env;
++    if (!env) {                                 /* (flutter) FM1B_DRIVE_IMAGE: a stick plugged in from the start */
++        const char *p = getenv("FM1B_DRIVE_IMAGE");
++        env = 1;
++        if (FM1B_USB_DRIVE && p && *p) {
++            snprintf(uhs_img, sizeof uhs_img, "%s", p);
++            uhs.plugged = uhs.stick = 1;
++            uhs.t_plug = now_ms;
++        }
++    }
++#endif
+     if (uhs.want != uhs.on) {
++        usbh_stick_close();                     /* (flutter) (a stick: found again in the next session) */
+         uhs.on = uhs.want;
+         uhs.conn = 0;
+         uhs.lost = 1;                           /* (the session before: the computer's, or the device's) */
+@@ -470,7 +528,9 @@
+     }
+     if (uhs.on && uhs.plugged && !uhs.conn && !uhs.said && now_ms - uhs.t_plug >= USBH_CONNECT_MS) {
+         uhs.said = 1;
+-        if (uhs.midi_in || uhs.midi_out) {
++        if (uhs.stick && FM1B_USB_DRIVE) {      /* (flutter) */
++            uhs.msg = usbh_stick_open() ? USBH_MSG_DRIVE : USBH_MSG_NODRIVE;
++        } else if (uhs.midi_in || uhs.midi_out) {
+             uhs.conn = 1;
+             uhs.msg = USBH_MSG_MIDI;
+             usb_links++;
+@@ -495,7 +555,7 @@
+ int plat_usb_host_state(void)
+ {
+     usbh_step();
+-    return !uhs.on ? USBH_OFF : uhs.conn ? USBH_CONNECTED : USBH_LOOKING;
++    return !uhs.on ? USBH_OFF : uhs.conn ? USBH_CONNECTED : uhs.drive ? USBH_DRIVE : USBH_LOOKING;
+ }
+ int plat_usb_host_msg(void)
+ {
+@@ -555,18 +615,32 @@
+             if (*p == '_')
+                 *p = ' ';                       /* (the script's words: "Launchkey_Mini" is "Launchkey Mini") */
+         uhs.plugged = 1;
++        uhs.stick = 0;                          /* (flutter) */
++        usbh_stick_close();
+         uhs.midi_in = (uint8_t)(strcmp(c, "out") && strcmp(c, "nomidi"));
+         uhs.midi_out = (uint8_t)(strcmp(c, "in") && strcmp(c, "nomidi"));
+         uhs.t_plug = now_ms;
+         uhs.said = 0;
+         return 0;
+     }
++    if (!strcmp(a, "stick") && b[0]) {          /* (flutter) usbh stick FILE */
++        snprintf(uhs_img, sizeof uhs_img, "%s", b);
++        usbh_stick_close();
++        uhs.plugged = uhs.stick = 1;
++        uhs.midi_in = uhs.midi_out = 0;
++        uhs.t_plug = now_ms;
++        uhs.said = 0;
++        return 0;
++    }
+     if (!strcmp(a, "unplug")) {
+         if (uhs.conn) {
+             uhs.lost = 1;
+             uhs.msg = USBH_MSG_LOST;
+         }
+-        uhs.plugged = uhs.conn = 0;
++        if (uhs.drive)
++            uhs.msg = USBH_MSG_LOST;            /* (flutter) the stick pulled out (no MIDI session ends: not lost) */
++        usbh_stick_close();
++        uhs.plugged = uhs.conn = uhs.stick = 0;
+         return 0;
+     }
+     if (!strcmp(a, "midi")) {
+@@ -614,10 +688,62 @@
+         *got = (int)uhs.out;
+     else if (!strcmp(what, "usbh_clocks"))     /* F8s out to it */
+         *got = (int)uhs.clocks;
++#if FM1B_USB_DRIVE
++    else if (!strcmp(what, "drive"))           /* (flutter) plat_drive_state */
++        *got = plat_drive_state();
++    else if (!strcmp(what, "drive_reads"))     /* sectors read from the stick's image, written to it */
++        *got = (int)uhs_reads;
++    else if (!strcmp(what, "drive_writes"))
++        *got = (int)uhs_writes;
++#endif
+     else
+         return 0;
+     return 1;
+ }
++#if FM1B_USB_DRIVE
++/* (flutter) the stick's sectors (plat_drive_*: lib/sd_fs.c's FatFs on them), plain file calls with the modelled stalls */
++uint32_t plat_drive_sectors(void)
++{
++    usbh_step();
++    return uhs.drive ? uhs_n : 0u;
++}
++const char *plat_drive_name(void) { return plat_drive_sectors() ? "HOST STICK" : ""; }
++static int usbh_stick_io(uint32_t lba, void *buf, uint32_t n, int write)
++{
++    static int cmd_us = -1, sec_us = -1;
++    if (!plat_drive_sectors())
++        return DRIVE_E_NONE;
++    if (n > uhs_n || lba > uhs_n - n)
++        return DRIVE_E_RANGE;
++    if (!n)
++        return 0;
++    host_stall(n, &cmd_us, "FM1B_HOST_DRIVE_CMD_US", &sec_us, "FM1B_HOST_DRIVE_SECTOR_US");
++    fseek(uhs_f, (long)lba * 512, SEEK_SET);
++    *(write ? &uhs_writes : &uhs_reads) += n;
++    if (write ? fwrite(buf, 512, n, uhs_f) != n || fflush(uhs_f) : fread(buf, 512, n, uhs_f) != n)
++        return DRIVE_E_IO;
++    return 0;
++}
++int plat_drive_read(uint32_t sector, void *buf, uint32_t n) { return usbh_stick_io(sector, buf, n, 0); }
++int plat_drive_write(uint32_t sector, const void *buf, uint32_t n) { return usbh_stick_io(sector, (void *)buf, n, 1); }
++void plat_drive_info(uint32_t *c)
++{
++    c[0] = c[1] = c[2] = c[3] = c[4] = c[5] = 0;   /* (no commands here: the file answers at once) */
++}
++uint32_t plat_drive_trace(const uint32_t **ev)
++{
++    static const uint32_t T[] = {                  /* a stick found and started as felucca-bsp traces it: */
++        0xF8001803u, 0x0002007Bu,                    /* the bus after the reset (connect, SOFs), */
++        0xE0000800u, 0x00400000u, 0xE1010000u, 0u,   /* its device descriptor, SET_ADDRESS, */
++        0xE2000000u, 9u, 0xE2010000u, 32u,           /* its configuration (the head, all), */
++        0xE3000108u, 0x06500102u, 0xE4000000u, 0u,   /* its interface and endpoints, SET_CONFIGURATION; the start: */
++        0xF0000012u, 0x40400100u, 0xF1400100u, 0u,   /* the stick, INQUIRY, TEST UNIT READY, */
++        0x12000000u, 0x00010024u, 0x00000000u, 0x00010000u,   /* READ CAPACITY, the end */
++        0x25000000u, 0x00010008u, 0xFF000000u, 0x03EA0000u};
++    *ev = T;
++    return uhs.drive ? (uint32_t)(sizeof T / sizeof T[0] / 2u) : 0u;
++}
++#endif
+ uint32_t plat_midi_ago(int port, int out)
+ {
+     return port < 0 || port >= NPORTS || !midi_t[port][!!out] ? 0xFFFFFFFFu : plat_ms() - midi_t[port][!!out];
+@@ -2116,6 +2242,9 @@
+ #else
+ static void host_sd_lend(void) {}
+ #endif
++#if FM1B_USB_DRIVE && !FM1B_SD
++#include "sd_fs.c"                              /* (flutter) FatFs on the stick alone: plat_drive_start */
++#endif
+ uint32_t plat_ticks24(void)                     /* the host's monotonic clock, at the device's rate */
+ {
+     struct timespec t;
+--- a/include/plat.h
++++ b/include/plat.h
+@@ -156,8 +156,10 @@
+  * hub), the sound plays on. plat_usb_host_msg: the latest change, once (not a queue). plat_usb_lost: 1 once after a
+  * USB session ended (a device lost, the mode changed): release what its notes hold. Without FM1B_USB_HOST all stay
+  * USBH_OFF / 0. */
+-enum { USBH_OFF, USBH_LOOKING, USBH_CONNECTED };
+-enum { USBH_MSG_NONE, USBH_MSG_ON, USBH_MSG_OFF, USBH_MSG_MIDI, USBH_MSG_NOMIDI, USBH_MSG_LOW, USBH_MSG_LOST };
++enum { USBH_OFF, USBH_LOOKING, USBH_CONNECTED,
++       USBH_DRIVE };                                   /* (flutter) a USB stick ready (usb_drive: plat_drive_* below) */
++enum { USBH_MSG_NONE, USBH_MSG_ON, USBH_MSG_OFF, USBH_MSG_MIDI, USBH_MSG_NOMIDI, USBH_MSG_LOW, USBH_MSG_LOST,
++       USBH_MSG_DRIVE, USBH_MSG_NODRIVE };             /* (flutter) a stick ready; one that would not start */
+ void plat_usb_host(int on);
+ int plat_usb_host_state(void);
+ int plat_usb_host_msg(void);
+@@ -1012,6 +1014,42 @@
+ const plat_disk_t *plat_sd_disk(void);
+ int plat_sd_disk_poll(void);
+ 
++/* (flutter) A USB stick (fm1.toml usb_drive = true, with usb_host: FM1B_USB_DRIVE; felucca-bsp's FELUCCA_USB_HOST_MSC
++ * from flutter's patch; the file system lib/sd_fs.c): a USB mass-storage device of 512-byte sectors (a stick, a card
++ * reader) on the port while it is a host (plat_usb_host), directly or behind one powered hub; the FM-1 gives the port no
++ * power. It is found as a MIDI device is: USBH_MSG_DRIVE says it is ready (plat_usb_host_state USBH_DRIVE),
++ * USBH_MSG_NODRIVE that one would not start (other sectors, never ready, hung), USBH_MSG_LOST that it went. FAT12,
++ * FAT16 and FAT32 through FatFs ("ff.h": f_open, f_read, ...) on PLAT_DRIVE_PATH: "" alone, "1:" in a build with the
++ * SD card too (the card's "" stays "0:"); mounted by plat_drive_start, again after each USBH_MSG_DRIVE. Main loop only:
++ * every call blocks until the stick has answered (a command ~1 ms and more; a stick busy with a write may hold a packet
++ * back up to 3 s), the sound playing on. A command the stick refuses or garbles goes once more (after its sense, or
++ * the bulk-only reset). Host: an image file (the script's "usbh stick FILE", or FM1B_DRIVE_IMAGE), a whole stick with
++ * its partition table or a bare FAT volume */
++enum { DRIVE_E_NONE = -1,                              /* no stick ready (the port not a host, nothing there, not yet) */
++       DRIVE_E_RANGE = -2,                             /* sectors past its end */
++       DRIVE_E_IO = -3,                                /* it refused, twice */
++       DRIVE_E_GONE = -4,                              /* it stopped answering: pulled out */
++       DRIVE_E_NOFS = -5 };                            /* ready, but no FAT file system: sectors only */
++#if defined FM1B_SD && FM1B_SD
++#define PLAT_DRIVE_PATH "1:"
++#else
++#define PLAT_DRIVE_PATH ""
++#endif
++int plat_drive_start(void);        /* mount the stick's file system: 0, or DRIVE_E_* (DRIVE_E_NOFS: the sectors work,
++                                    * the files don't) */
++void plat_drive_stop(void);        /* files closed or not, unmounted (the stick stays ready) */
++int plat_drive_state(void);        /* 1 mounted, 0 not, < 0 the last start's DRIVE_E_*; 0 again once the stick is gone */
++const char *plat_drive_what(int e);   /* a DRIVE_E_* (or 0, 1) in a few words, for a screen: "no stick", "ready" ... */
++uint32_t plat_drive_sectors(void); /* the stick's 512-byte sectors (0: none ready) */
++const char *plat_drive_name(void); /* its vendor and product as it gives them ("SanDisk Cruzer Blade"); "": none ready */
++int plat_drive_read(uint32_t sector, void *buf, uint32_t n);         /* n sectors into buf (RAM): 0 or DRIVE_E_* */
++int plat_drive_write(uint32_t sector, const void *buf, uint32_t n);  /* n sectors from buf: 0 or DRIVE_E_* */
++void plat_drive_info(uint32_t *c); /* c[6], the stick's since it was found: commands, commands retried, bulk-only
++                                    * resets, stalls, packets timed out; the last sense (key << 16 | ASC << 8 | ASCQ) */
++uint32_t plat_drive_trace(const uint32_t **ev);   /* the stick's last start, step by step, for a log after
++                                    * USBH_MSG_DRIVE / _NODRIVE: its events (two words each; felucca-bsp's usb_host.c,
++                                    * usb_drive_trace, says what they hold), how many; 0 none */
++
+ /* code loaded at run time (fm1-ripple's currents: plug-ins copied from its disk into the pool and run there): the
+  * guard's RAM code window (felucca-bsp fm1_guard.h, normally .ram_text alone) widened from .ram_text up to end, so
+  * code there may run. Main loop, after the guards are on (app_init or later); host: nothing */
+--- a/lib/fatfs/ffconf.h
++++ b/lib/fatfs/ffconf.h
+@@ -1,6 +1,7 @@
+ /* fm1-base (lib/sd_fs.c): FatFs R0.16's ffconf.h with these changed: FF_USE_FASTSEEK 1, FF_USE_EXPAND 1, FF_CODE_PAGE 437,
+  * FF_USE_LFN 1 (one static buffer: main loop only), FF_LFN_UNICODE 2 (UTF-8), FF_FS_TINY 1, FF_FS_NORTC 1 (no clock:
+- * files dated 2026-01-01); FF_FS_EXFAT from FM1B_SD_EXFAT (0), FF_USE_MKFS overridable (0). */
++ * files dated 2026-01-01); FF_FS_EXFAT from FM1B_SD_EXFAT (0), FF_USE_MKFS overridable (0).
++ * Changes for flutter (MPL-2.0, as fm1-base's), marked "(flutter)": FF_VOLUMES 2 with the SD card and the USB stick */
+ /*---------------------------------------------------------------------------/
+ /  Configurations of FatFs Module
+ /---------------------------------------------------------------------------*/
+@@ -183,7 +184,14 @@
+ / Drive/Volume Configurations
+ /---------------------------------------------------------------------------*/
+ 
++#ifndef FM1B_USB_DRIVE	/* (flutter) the USB stick's volume (lib/sd_fs.c): "1:" beside the card's "0:", else "" */
++#define FM1B_USB_DRIVE	0
++#endif
++#if defined FM1B_SD && FM1B_SD && FM1B_USB_DRIVE
++#define FF_VOLUMES		2
++#else
+ #define FF_VOLUMES		1
++#endif
+ /* Number of volumes (logical drives) to be used. (1-10) */
+ 
+ 
+--- a/lib/sd_fs.c
++++ b/lib/sd_fs.c
+@@ -4,28 +4,67 @@
+  * LICENSE.txt there; ffconf.h: the settings) on the card layer, the device's (device/sd.c: sd_card_start,
+  * sd_card_stop, plat_sd_read / _write / _sectors) or the host's stand-in (host/plat_host.c, an image file). One
+  * volume, drive "": the app calls FatFs directly (#include "ff.h": f_open, f_read, f_write, f_lseek, f_opendir ...)
+- * once plat_sd_start has mounted it. Included once, by device/unity.c or host/plat_host.c. */
++ * once plat_sd_start has mounted it. Included once, by device/unity.c or host/plat_host.c.
++ * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": the USB stick's volume (fm1.toml usb_drive:
++ * FM1B_USB_DRIVE; plat_drive_*, on device/plat_fm1.c's felucca-bsp usb_drive_* or the host's image), "1:" beside the
++ * card's, or "" alone (FM1B_SD 0: this file without the card) */
++#ifndef FM1B_SD
++#define FM1B_SD 1                          /* (flutter) (this file was the card's alone: tests/sd_test.c includes it so) */
++#endif
++#ifndef FM1B_USB_DRIVE
++#define FM1B_USB_DRIVE 0
++#endif
+ #include "fatfs/ff.h"
+ #include "fatfs/diskio.h"
++#define SDF_DRIVE FM1B_SD                  /* (flutter) the stick's volume: 1 beside the card (0), else 0 */
+ 
++#if FM1B_SD
+ static FATFS sd_fs PLAT_POOL;              /* the volume, with its sector window (FF_FS_TINY: the files share it) */
+ static uint8_t sd_mounted;
++#endif
+ 
+-DSTATUS disk_status(BYTE pdrv) { return pdrv || plat_sd_sectors() == 0 ? STA_NOINIT : 0; }
++DSTATUS disk_status(BYTE pdrv)
++{
++#if FM1B_USB_DRIVE
++    if (pdrv == SDF_DRIVE)
++        return plat_drive_sectors() ? 0 : STA_NOINIT;   /* (flutter) */
++#endif
++#if FM1B_SD
++    if (pdrv == 0)
++        return plat_sd_sectors() == 0 ? STA_NOINIT : 0;
++#endif
++    return STA_NOINIT;
++}
+ DSTATUS disk_initialize(BYTE pdrv) { return disk_status(pdrv); }   /* the card is plat_sd_start's */
+ 
+ DRESULT disk_read(BYTE pdrv, BYTE *buf, LBA_t sector, UINT n)
+ {
+     if (disk_status(pdrv))
+         return RES_NOTRDY;
++#if FM1B_USB_DRIVE
++    if (pdrv == SDF_DRIVE)
++        return plat_drive_read((uint32_t)sector, buf, n) ? RES_ERROR : RES_OK;   /* (flutter) */
++#endif
++#if FM1B_SD
+     return plat_sd_read((uint32_t)sector, buf, n) ? RES_ERROR : RES_OK;
++#else
++    return RES_PARERR;
++#endif
+ }
+ 
+ DRESULT disk_write(BYTE pdrv, const BYTE *buf, LBA_t sector, UINT n)
+ {
+     if (disk_status(pdrv))
+         return RES_NOTRDY;
++#if FM1B_USB_DRIVE
++    if (pdrv == SDF_DRIVE)
++        return plat_drive_write((uint32_t)sector, buf, n) ? RES_ERROR : RES_OK;   /* (flutter) */
++#endif
++#if FM1B_SD
+     return plat_sd_write((uint32_t)sector, buf, n) ? RES_ERROR : RES_OK;
++#else
++    return RES_PARERR;
++#endif
+ }
+ 
+ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buf)
+@@ -33,10 +72,18 @@
+     if (disk_status(pdrv))
+         return RES_NOTRDY;
+     switch (cmd) {
+-    case CTRL_SYNC:                        /* nothing held: every write is on the card when it returns */
++    case CTRL_SYNC:                        /* nothing held: every write is on the card (the stick) when it returns */
+         return RES_OK;
+     case GET_SECTOR_COUNT:
++#if FM1B_USB_DRIVE
++        if (pdrv == SDF_DRIVE) {
++            *(LBA_t *)buf = plat_drive_sectors();   /* (flutter) */
++            return RES_OK;
++        }
++#endif
++#if FM1B_SD
+         *(LBA_t *)buf = plat_sd_sectors();
++#endif
+         return RES_OK;
+     case GET_SECTOR_SIZE:
+         *(WORD *)buf = 512;
+@@ -48,6 +95,53 @@
+     return RES_PARERR;
+ }
+ 
++#if FM1B_USB_DRIVE
++/* (flutter) the stick's files (plat_drive_*): its volume mounted, or not; a stick gone is unmounted at the next look */
++static FATFS drive_fs PLAT_POOL;
++static int drive_st;                       /* plat_drive_state's */
++#define SDF_DRIVE_PATH (SDF_DRIVE ? "1:" : "")
++
++void plat_drive_stop(void)
++{
++    if (drive_st == 1)
++        f_mount(0, SDF_DRIVE_PATH, 0);
++    drive_st = 0;
++}
++
++int plat_drive_start(void)
++{
++    plat_drive_stop();
++    if (!plat_drive_sectors())
++        return drive_st = DRIVE_E_NONE;
++    if (f_mount(&drive_fs, SDF_DRIVE_PATH, 1) != FR_OK)
++        return drive_st = plat_drive_sectors() ? DRIVE_E_NOFS : DRIVE_E_GONE;
++    drive_st = 1;
++    return 0;
++}
++
++int plat_drive_state(void)
++{
++    if (drive_st == 1 && !plat_drive_sectors())
++        plat_drive_stop();                 /* (gone: its files with it) */
++    return drive_st;
++}
++
++const char *plat_drive_what(int e)
++{
++    switch (e) {
++    case 1: return "ready";
++    case 0: return "not mounted";
++    case DRIVE_E_NONE: return "no stick";
++    case DRIVE_E_RANGE: return "past its end";
++    case DRIVE_E_IO: return "stick refused";
++    case DRIVE_E_GONE: return "stick gone";
++    case DRIVE_E_NOFS: return "no FAT file system";
++    }
++    return "error";
++}
++#endif
++
++#if FM1B_SD
+ int plat_sd_start(void)
+ {
+     int rc;
+@@ -91,8 +185,9 @@
+     }
+     return "error";
+ }
++#endif
+ 
+-#if FM1B_MSC
++#if FM1B_MSC && FM1B_SD
+ /* The card as disk mode's USB drive (fm1.toml msc = true): plat_disk_mode(plat_sd_disk()), and plat_sd_disk_poll()
+  * in the main loop instead of plat_disk_poll. Disk mode asks for a block at a time and waits on USB between them;
+  * meanwhile (plat_disk_t work) the card's next blocks move by DMA in a stream left open (device/sd.c: CMD18 into a
+--- a/tools/build.py
++++ b/tools/build.py
+@@ -3,6 +3,7 @@
+ # Copyright (C) 2026 Charles Vestal
+ # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ # Copyright (C) 2026 Henri David
++# Changes for flutter (MPL-2.0, as the file), marked "(flutter)": fm1.toml usb_drive (FM1B_USB_DRIVE)
+ """Build an fm1-base firmware: the app, the update loader (felucca-bsp's) and an installable .fwsc package.
+ 
+   tools/build.py APP_DIR [--release X.Y[.Z][-suffix]] [--no-ble]
+@@ -138,6 +139,8 @@
+   usb_host = true            the USB port as a MIDI host when the app asks (FM1B_USB_HOST: felucca-bsp's
+                              FELUCCA_USB_HOST, docs/USB_HOST.md; plat_usb_host in plat.h): a USB-MIDI controller or
+                              synth, directly or behind one powered hub (the FM-1 gives no power). Boot is a device
++  usb_drive = true           (flutter) with usb_host: a USB stick's FAT files while the port is a host (FM1B_USB_DRIVE:
++                             felucca-bsp's FELUCCA_USB_HOST_MSC, flutter's patch; lib/sd_fs.c; plat_drive_* in plat.h)
+   conf_gen = "x.py args"     a script of the app (cwd APP_DIR) whose output, fm1.toml lines (ble = false), replaces the
+                              file's own before the build: a setting the app's configuration chooses
+   app_end = 0xCE000          a bigger app slot (FM1B_APP_END; FM1B_APP_END=0x... in the environment for one build): the
+@@ -2083,11 +2086,13 @@
+ 
+ def opt_flags():
+     """the optional parts an fm1.toml turns on that need no SDK: the same on the device, the host and the web"""
+-    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
++    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("usb_drive", "FM1B_USB_DRIVE"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
+                                            ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
+                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"),
+                                            ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"))
+             if (CONF.get(key, key in OPT_ON) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
++    if "-DFM1B_USB_DRIVE=1" in flags and "-DFM1B_USB_HOST=1" not in flags:   # (flutter)
++        raise SystemExit("fm1.toml usb_drive needs usb_host = true (the stick is on the port while it is a host)")
+     if cache_ram_ways():
+         flags.append(f"-DFM1B_CACHE_RAM={cache_ram_ways()}")   # (the host and the web: plat_cache_ram's stand-in)
+     ahead = int(CONF.get("sd_read_ahead", 0))

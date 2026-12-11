@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "flutter",
+  "name": "flutter",
+  "author": "substatica",
+  "license": "GPL-3.0-only",
+  "tagline": "Experimental Tape Machine",
+  "description": "Beta. An Experimental Tape Machine: four decks of tape loops with tape speed, motor glide, wow, flutter, age and saturation, a tape echo and a reverb. This first build plays up to sixteen loops kept in the firmware, any of them on any deck; loops on a USB stick come next.",
+  "tags": ["sampler", "ambient", "experimental"],
+  "source": "https://github.com/substatica/flutter-fm1",
+  "hardware": {
+    "models": ["FM-1"],
+    "flash": ["856014", "B36014"],
+    "features": ["usb-audio-in", "usb-audio-out", "usb-midi-host", "screen-reader"]
+  },
+  "credits": "Built on fm1-base and felucca-bsp; reverb from Mutable Instruments Clouds (Emilie Gillet, MIT) as ported in murmur."
+}

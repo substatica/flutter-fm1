@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Engine tests on every push. The firmware job is added with the first app (milestone 1), after murmur's.
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Engine tests (ASan/UBSan)
+        run: sh tests/run_tests.sh
