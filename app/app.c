@@ -45,12 +45,13 @@ typedef struct {
 static const fl_loop_t FL_LOOPS[1] = {{"", "", 0u, 0u, 0u}};
 static const uint8_t FL_DATA[1] = {0};
 #endif
+#define RACK_MAX 64u                            /* the rack: the tapes the decks take (the flash's loops, or a stick's
+                                                 * masters) */
 #ifndef FL_WAV_LOOPS                            /* (made before make_loops read the WAVs' own loops, or none: none) */
-static const uint32_t FL_WAV_LOOP[16][2];        /* (16: the rack's, RACK_MAX) */
+static const uint32_t FL_WAV_LOOP[RACK_MAX][2];
 #endif
-#define RACK_MAX 16u                            /* the rack: the tapes the decks take (here, the loops) */
-#if FL_NLOOPS > 16
-#error "local/loops.h: more loops than the rack holds (16)"
+#if FL_NLOOPS > RACK_MAX
+#error "local/loops.h: more loops than the rack holds (RACK_MAX)"
 #endif
 
 /* the flash as the engine's drive: loop k's page p is sectors (k + 1) * FL_LBA_GAP + p * TP_PAGE_SECTORS; a read
@@ -91,11 +92,11 @@ static int fl_poll(void *ctx)
 }
 
 
-/* the rack: the tapes the decks take. The flash's loops; or, once a stick's test is done, its library's masters
- * (stick.c: /LOOPS's WAVs, played where they are), the flash's again when the stick goes */
+/* the rack: the tapes the decks take. The flash's loops; or, once a stick is mounted and its /LOOPS read, its
+ * library's masters (stick.c: the WAVs in /LOOPS and its folders, played where they are), the flash's again when
+ * the stick goes */
 typedef struct {
-    char name[32];                              /* the cassette's label */
-    uint32_t len, rate;                         /* samples; samples a second */
+    uint32_t len, rate;                         /* samples; samples a second (its label: rack_name) */
     uint32_t wl[2];                             /* its WAV's own loop, samples (wl[1] 0: none) */
     uint32_t lba;                               /* where the engine's drive has its sample 0 */
 } rack_t;
@@ -120,13 +121,10 @@ static uint32_t rack_of(const tp_deck_t *d)     /* the rack's tape a deck plays 
 
 static void rack_flash(void)                    /* the flash's loops */
 {
-    uint32_t r, i;
+    uint32_t r;
     rack_n = FL_NLOOPS;
     rack_stick = 0;
     for (r = 0; r < FL_NLOOPS; r++) {
-        for (i = 0; FL_LOOPS[r].name[i] && i < sizeof rack[r].name - 1u; i++)
-            rack[r].name[i] = FL_LOOPS[r].name[i];
-        rack[r].name[i] = 0;
         rack[r].len = FL_LOOPS[r].len;
         rack[r].rate = FL_LOOP_RATE;
         rack[r].wl[0] = FL_WAV_LOOP[r][0];
@@ -136,6 +134,11 @@ static void rack_flash(void)                    /* the flash's loops */
 }
 
 #include "stick.c"                              /* the stick's library: its masters, their pages read (M2) */
+
+static const char *rack_name(uint32_t r)        /* the rack's tape r's label (the flash's, or the library's) */
+{
+    return r >= rack_n ? "" : rack_stick ? sk.name[r] : FL_LOOPS[r].name;
+}
 
 /* the engine's drive: the flash's loops' pages, or the stick's masters' (past the flash's, stick.c). io_wait: the
  * last poll found the page still coming (the stick's), so the pump leaves it till its next run */
@@ -155,24 +158,34 @@ static int io_poll(void *ctx)
 }
 static const tp_io_t app_io = {io_start, io_poll, 0};
 
-/* the loops' waveforms (EDIT's view), every tape of the rack's: the tape in WAVE_W columns, each its loudest sample
- * and its RMS (0 .. 255, 1/128 of full scale). Read from the flash a page a frame from the start (the main loop; the
- * decks' first, the rest in a few seconds more), decoding as the streamer does but keeping no samples */
+/* the tapes' waveforms (EDIT's view): a tape in WAVE_W columns, each its loudest sample and its RMS (0 .. 255, 1/128
+ * of full scale). Kept for WAVE_SLOTS tapes: the decks' first, then (the rack's tapes all fitting) every tape's; else
+ * the ones last looked at, the longest ago making room. A flash loop's read a page a frame (the main loop: decoding
+ * as the streamer does but keeping no samples); a stick's master's off the stick (wave_pump) */
 #define WAVE_W 228
+#define WAVE_SLOTS 16u
+#define WV_NONE 0xFFu
 static struct {
-    uint8_t pk[RACK_MAX][WAVE_W], rm[RACK_MAX][WAVE_W];
-    uint8_t top[RACK_MAX];                      /* the loudest column's peak: the view's scale */
-    uint8_t done[RACK_MAX];
-    uint16_t news;                              /* the tapes read since the screen last looked (bit r) */
+    uint8_t pk[WAVE_SLOTS][WAVE_W], rm[WAVE_SLOTS][WAVE_W];
+    uint8_t top[WAVE_SLOTS];                    /* the loudest column's peak: the view's scale */
+    uint8_t of[WAVE_SLOTS];                     /* the rack's tape in each (WV_NONE: none) */
+    uint8_t done[WAVE_SLOTS];                   /* read through */
+    uint32_t used[WAVE_SLOTS], clock;           /* when each was last looked at (clock's count) */
+    uint8_t slot[RACK_MAX];                     /* each tape's (WV_NONE: none) */
+    uint16_t news;                              /* the slots read since the screen last looked (bit s) */
+    uint8_t on;                                 /* a tape being read, into slot k */
     uint32_t k, page, col, next;                /* the page to read next; the column being summed, where it ends */
     uint32_t pk_acc, n_acc;
     float sq_acc;
     uint8_t reading;                            /* a stick's page under way (wave_pump) */
+#ifdef PLAT_HOST
+    uint32_t reads;                             /* (tapes read, app_expect's wave_reads) */
+#endif
 } wave;
 
-static void wave_col(uint32_t k)                /* the column summed: kept, and the next begun */
+static void wave_col(void)                      /* the column summed: kept, and the next begun */
 {
-    uint32_t c = wave.col, len = rack[k].len;
+    uint32_t k = wave.k, c = wave.col, len = rack[wave.of[k]].len;
     if (c < WAVE_W) {
         float rms = wave.n_acc ? fm_sqrtf(wave.sq_acc / (float)wave.n_acc) : 0.0f;
         wave.pk[k][c] = (uint8_t)(wave.pk_acc >> 7 > 255u ? 255u : wave.pk_acc >> 7);
@@ -186,81 +199,124 @@ static void wave_col(uint32_t k)                /* the column summed: kept, and 
     wave.sq_acc = 0.0f;
 }
 
-static void wave_put(uint32_t k, uint32_t at, int32_t s)   /* sample `at` of tape k into its column */
+static void wave_put(uint32_t at, int32_t s)    /* sample `at` of the tape being read into its column */
 {
     uint32_t a = (uint32_t)(s < 0 ? -s : s);
     while (at >= wave.next && wave.col < WAVE_W - 1u)
-        wave_col(k);
+        wave_col();
     if (a > wave.pk_acc)
         wave.pk_acc = a;
     wave.sq_acc += (float)s * (float)s;
     wave.n_acc++;
 }
 
-static void wave_end(uint32_t k)                /* the tape read: its last column, and on to the next */
+static void wave_end(void)                      /* the tape read: its last column */
 {
     while (wave.col < WAVE_W)
-        wave_col(k);
-    wave.done[k] = 1;
-    wave.news |= (uint16_t)(1u << k);
-    wave.k++;
-    wave.page = 0;
+        wave_col();
+    wave.done[wave.k] = 1;
+    wave.news |= (uint16_t)(1u << wave.k);
+    wave.on = 0;
+#ifdef PLAT_HOST
+    wave.reads++;
+#endif
 }
 
-static void wave_sink(uint32_t at, int32_t s) { wave_put(wave.k, at, s); }
+static void wave_sink(uint32_t at, int32_t s) { wave_put(at, s); }
 static int zoom_wants(void);                    /* (EDIT's zoom: a stick's view wanted, read first) */
+static uint32_t wave_want(uint32_t i);          /* (the i-th tape whose waveform is wanted: after the decks' state) */
+
+/* the next tape whose waveform is wanted and not kept: its slot taken (a free one, or the one looked at longest ago
+ * that no deck holds) and its reading begun, 1; or 0, none */
+static int wave_next(void)
+{
+    uint32_t i, r, s, k, best;
+    for (i = 0; i < 1u + TP_DECKS + RACK_MAX; i++) {
+        r = wave_want(i);
+        if (r >= rack_n) {
+            if (i > TP_DECKS)
+                break;
+            continue;
+        }
+        if (wave.slot[r] != WV_NONE)
+            continue;
+        best = WV_NONE;
+        for (s = 0; s < WAVE_SLOTS; s++) {
+            uint32_t held = 0;
+            if (wave.of[s] == WV_NONE) {
+                best = s;
+                break;
+            }
+            for (k = 1; k <= TP_DECKS; k++)
+                held |= wave_want(k) == wave.of[s];
+            if (!held && (best == WV_NONE || wave.used[s] < wave.used[best]))
+                best = s;
+        }
+        if (best == WV_NONE)
+            return 0;
+        if (wave.of[best] != WV_NONE)
+            wave.slot[wave.of[best]] = WV_NONE;
+        wave.of[best] = (uint8_t)r;
+        wave.slot[r] = (uint8_t)best;
+        wave.done[best] = wave.top[best] = 0;
+        wave.used[best] = ++wave.clock;
+        __builtin_memset(wave.pk[best], 0, WAVE_W);
+        __builtin_memset(wave.rm[best], 0, WAVE_W);
+        wave.k = best;
+        wave.page = 0;
+        wave.on = 1;
+        wave.col = (uint32_t)-1;                /* (wave_col: to column 0) */
+        wave_col();
+        return 1;
+    }
+    return 0;
+}
 
 /* a stick's masters' waveforms (stream_pump, the engine wanting no page): a page at a time off the stick, its frames
  * summed as they come (stick.c's sk_sink); one that will not read is left flat from there */
 static void wave_pump(void)
 {
-    uint32_t k = wave.k;
     int r;
-    if (!rack_stick || k >= rack_n)
+    if (!rack_stick)
         return;
     if (wave.reading) {
         if ((r = sk_poll()) == 0)
             return;
         wave.reading = 0;
-        if (r < 0 || (wave.page + 1u) * TP_PAGE >= rack[k].len) {
-            wave_end(k);
+        if (r < 0 || (wave.page + 1u) * TP_PAGE >= rack[wave.of[wave.k]].len) {
+            wave_end();
             return;
         }
         wave.page++;
     }
     if (io_asked || zoom_wants())
         return;                                 /* (the engine's turn first, then the zoom's) */
-    if (wave.page == 0u) {
-        wave.col = (uint32_t)-1;                /* (wave_col: to column 0) */
-        wave_col(k);
-    }
+    if (!wave.on && !wave_next())
+        return;
     sk_sink = wave_sink;
-    if (sk_page(k, wave.page, 0))
-        wave_end(k);
+    if (sk_page(wave.of[wave.k], wave.page, 0))
+        wave_end();
     else
         wave.reading = 1;
 }
 
 static void wave_step(void)                     /* one page of the loop being read (the flash's; a stick's: wave_pump) */
 {
-    uint32_t k = wave.k, len, i, n, at;
+    uint32_t r, len, i, n, at;
     const uint8_t *src;
     int32_t pred, idx;
-    if (k >= rack_n || rack_stick)
+    if (rack_stick || (!wave.on && !wave_next()))
         return;
-    len = rack[k].len;
-    if (wave.page == 0u) {
-        wave.col = (uint32_t)-1;                /* (wave_col: to column 0) */
-        wave_col(k);
-    }
+    r = wave.of[wave.k];
+    len = rack[r].len;
     at = wave.page * ADPCM_PAGE_SAMPLES;
-    src = FL_DATA + FL_LOOPS[k].off + wave.page * ADPCM_PAGE_BYTES;
+    src = FL_DATA + FL_LOOPS[r].off + wave.page * ADPCM_PAGE_BYTES;
     n = len - at < ADPCM_PAGE_SAMPLES ? len - at : ADPCM_PAGE_SAMPLES;
     if (adpcm_head(src, &pred, &idx) == 0)
         for (i = 0; i < n; i++)
-            wave_put(k, at + i, adpcm_next(&pred, &idx, i & 1u ? src[4u + i / 2u] >> 4 : src[4u + i / 2u] & 15u));
+            wave_put(at + i, adpcm_next(&pred, &idx, i & 1u ? src[4u + i / 2u] >> 4 : src[4u + i / 2u] & 15u));
     if (at + n >= len)
-        wave_end(k);
+        wave_end();
     else
         wave.page++;
 }
@@ -568,6 +624,17 @@ static struct {
                                                  * and feedback */
 } st;
 
+/* the waveforms wanted, in order (wave_next): the selected deck's tape, the four decks' (i 1 .. 4), then every tape of
+ * the rack if they all fit in the slots (i 5 on); RACK_MAX past them */
+static uint32_t wave_want(uint32_t i)
+{
+    if (i == 0u)
+        return st.tape[st.sel];
+    if (i <= TP_DECKS)
+        return st.tape[i - 1u];
+    return rack_n <= WAVE_SLOTS && i - 1u - TP_DECKS < rack_n ? i - 1u - TP_DECKS : RACK_MAX;
+}
+
 static uint32_t playing(void)                   /* the decks whose motor runs (bit k) */
 {
     uint32_t k, m = 0;
@@ -813,7 +880,7 @@ static void dbg_decks(void)
             continue;
         }
         dbg_log("deck %u%s: %s, %s%s, speed %s (now %s), at %u of %u, level %u%% pan %u, drops %u", k + 1u,
-                k == st.sel ? " (selected)" : "", rack[st.tape[k]].name, d->p.play ? "playing" : "paused",
+                k == st.sel ? " (selected)" : "", rack_name(st.tape[k]), d->p.play ? "playing" : "paused",
                 st.mute[k] ? ", muted" : "",
                 dbg_c2(st.speed[k], a), dbg_c2((int32_t)(d->speed * 100.0f), b), (uint32_t)d->pos, d->tape.len,
                 st.set[k][S_LEVEL], st.set[k][S_PAN], d->underruns);
@@ -1020,14 +1087,14 @@ static struct {
     uint8_t redraw, redraw_head, redraw_set;
 } ui;
 
-static void wave_reset(void)                    /* the waveforms read again from the rack's first */
+static void wave_reset(void)                    /* the waveforms read again, for the new rack */
 {
-    __builtin_memset(wave.pk, 0, sizeof wave.pk);
-    __builtin_memset(wave.rm, 0, sizeof wave.rm);
+    __builtin_memset(wave.of, WV_NONE, sizeof wave.of);
+    __builtin_memset(wave.slot, WV_NONE, sizeof wave.slot);
     __builtin_memset(wave.top, 0, sizeof wave.top);
     __builtin_memset(wave.done, 0, sizeof wave.done);
-    wave.k = wave.page = 0;
-    wave.reading = 0;
+    wave.k = wave.page = wave.clock = 0;
+    wave.on = wave.reading = 0;
     wave.news = 0xFFFFu;
 }
 
@@ -1056,21 +1123,38 @@ static void rack_switch(void)
     ui.redraw = ui.redraw_head = ui.redraw_set = 1;
 }
 
-/* the stick's test done: its library's masters the rack, if it has any (the flash's loops kept, if not) */
+/* the library: a stick's /LOOPS read (begun once it is mounted, or its test is done), a file a pass of the main loop
+ * (lib_tick, from drv_tick); then its masters the rack, if it has any (the flash's loops kept, if not) */
+static uint8_t lib_reading;
+static void drv_library(void);                  /* (drive.c: the USB PORT row told) */
+static uint32_t cat(char *d, uint32_t n, uint32_t max, const char *s);
+static uint32_t cat_u(char *d, uint32_t n, uint32_t max, uint32_t v);
+
 static void lib_stick(void)
 {
-    char v[24];
-    uint32_t r, i;
     sk_settle();
-    if (!sk_scan()) {
+    lib_reading = (uint8_t)sk_scan_begin();
+    if (!lib_reading) {
+        app_say("LIBRARY", "NO /LOOPS FOLDER");
+        drv_library();
+    }
+}
+
+static void lib_tick(void)
+{
+    char v[24];
+    uint32_t r, n;
+    if (!lib_reading || !sk_scan_step())
+        return;
+    lib_reading = 0;
+    if (!sk.n) {
         app_say("LIBRARY", "NO WAVS IN /LOOPS");
+        drv_library();
         return;
     }
     rack_n = sk.n;
     rack_stick = 1;
     for (r = 0; r < sk.n; r++) {
-        for (i = 0; i < sizeof rack[r].name; i++)
-            rack[r].name[i] = sk.name[r][i];
         rack[r].len = sk.w[r].len;
         rack[r].rate = sk.w[r].rate;
         rack[r].wl[0] = sk.w[r].loop[0];
@@ -1079,18 +1163,19 @@ static void lib_stick(void)
     }
     rack_switch();
     dbg_log("library: %u master%s on the rack, the decks on the first", sk.n, sk.n == 1u ? "" : "s");
-    i = 0;
-    if (sk.n >= 10u)
-        v[i++] = (char)('0' + sk.n / 10u);
-    v[i++] = (char)('0' + sk.n % 10u);
-    for (r = 0; (sk.n == 1u ? " TAPE" : " TAPES")[r]; r++)
-        v[i++] = (sk.n == 1u ? " TAPE" : " TAPES")[r];
-    v[i] = 0;
+    n = cat_u(v, 0, sizeof v, sk.n);
+    cat(v, n, sizeof v, sk.n == 1u ? " TAPE" : " TAPES");
     app_say("LIBRARY", v);
+    drv_library();
 }
 
 static void lib_gone(void)                      /* the stick gone (or tested): the flash's loops the rack again */
 {
+    if (lib_reading) {                          /* (its reading called off) */
+        sk_scan_stop();
+        lib_reading = 0;
+        dbg_log("library: its reading called off");
+    }
     if (!rack_stick)
         return;
     sk_settle();                                /* (a waveform's page under way: ended) */
@@ -1129,7 +1214,21 @@ int app_expect(const char *what, int *got)      /* (app.h) */
         *got = (int)sk.ramp_ok;
     else if (!strcmp(what, "sk_ramp_bad"))
         *got = (int)sk.ramp_bad;
-    else if (!strcmp(what, "zoom_views"))       /* (a stick's zoomed views read; their columns wrong) */
+    else if (!strcmp(what, "wave_reads"))       /* (waveforms read; the selected deck's tape's kept and read) */
+        *got = (int)wave.reads;
+    else if (!strcmp(what, "wave_sel"))
+        *got = wave.slot[st.tape[st.sel]] != WV_NONE && wave.done[wave.slot[st.tape[st.sel]]];
+    else if (!strcmp(what, "lib_reading"))
+        *got = lib_reading;
+    else if (!strcmp(what, "sk_dirs"))         /* (the library's folders, /LOOPS the first) */
+        *got = (int)sk.ndirs;
+    else if (!strcmp(what, "rack_sorted")) {    /* (the stick's rack by folder, then name) */
+        uint32_t r;
+        *got = 1;
+        for (r = 1; rack_stick && r < sk.n; r++)
+            if (sk_before(r, r - 1u))
+                *got = 0;
+    } else if (!strcmp(what, "zoom_views"))     /* (a stick's zoomed views read; their columns wrong) */
         *got = (int)zoom.views;
     else if (!strcmp(what, "zoom_bad"))
         *got = (int)zoom.bad;
@@ -1270,6 +1369,19 @@ static uint32_t cat(char *d, uint32_t n, uint32_t max, const char *s)   /* s aft
     return n;
 }
 
+static uint32_t cat_u(char *d, uint32_t n, uint32_t max, uint32_t v)   /* v in digits after d's n chars */
+{
+    char b[12];
+    uint32_t m = 0;
+    do
+        b[m++] = (char)('0' + v % 10u);
+    while ((v /= 10u) && m < sizeof b);
+    while (m && n + 1u < max)
+        d[n++] = b[--m];
+    d[n] = 0;
+    return n;
+}
+
 static void dbg_page_values(void)
 {
     char line[96], v[12], a[12];
@@ -1393,7 +1505,7 @@ static void select_tape(uint32_t k)
     st.sel = (uint8_t)k;
     zoom.until = 0;                             /* (EDIT: the new tape's whole waveform) */
     tape_word(t, k);
-    app_say(t, eng.deck[k].loaded ? rack[st.tape[k]].name : "NO TAPE");
+    app_say(t, eng.deck[k].loaded ? rack_name(st.tape[k]) : "NO TAPE");
     dbg_log("tape %u selected", k + 1u);
     ui.redraw = ui.redraw_head = ui.redraw_set = 1;
 }
@@ -1412,11 +1524,11 @@ static void change_tape(uint32_t k, uint32_t r)
     st.tape[k] = (uint8_t)r;
     if (r == on) {
         tp_change(&eng, k, 0, 0, st.lstart[r], st.lend[r]);
-        dbg_log("tape %u: its change called off, on \"%s\" still", k + 1u, rack[r].name);
+        dbg_log("tape %u: its change called off, on \"%s\" still", k + 1u, rack_name(r));
     } else {
         tp_tape_t t = rack_tape(r);
         tp_change(&eng, k, &t, when, st.lstart[r], st.lend[r]);
-        dbg_log("tape %u onto \"%s\" (%u of %u) %s", k + 1u, rack[r].name, r + 1u, rack_n,
+        dbg_log("tape %u onto \"%s\" (%u of %u) %s", k + 1u, rack_name(r), r + 1u, rack_n,
                 when == TP_CHANGE_LOOP ? "as it comes round" : "at once");
     }
     apply();                                    /* (after tp_change: the new loop's ends) */
@@ -1430,7 +1542,7 @@ static void change_tape(uint32_t k, uint32_t r)
 #define PICK_MS 330u
 static void pick_turn(int32_t e)
 {
-    char t[8], s[24], v[4];
+    char t[8], s[24];
     uint32_t n = 0;
     if (!rack_n) {
         app_say("NO TAPES", "");
@@ -1445,16 +1557,11 @@ static void pick_turn(int32_t e)
     }
     ui.pick = (uint8_t)clamp((int32_t)ui.pick + e, 0, (int32_t)rack_n - 1);
     ui.pick_at = plat_ms();
-    v[0] = (char)(ui.pick + 1u >= 10u ? '1' : '0' + ui.pick + 1u);
-    v[1] = (char)(ui.pick + 1u >= 10u ? '0' + (ui.pick + 1u) % 10u : 0);
-    v[2] = 0;
-    n = cat(s, n, sizeof s, v);
+    n = cat_u(s, n, sizeof s, ui.pick + 1u);
     n = cat(s, n, sizeof s, "/");
-    v[0] = (char)(rack_n >= 10u ? '1' : '0' + rack_n);
-    v[1] = (char)(rack_n >= 10u ? '0' + rack_n % 10u : 0);
-    n = cat(s, n, sizeof s, v);
+    n = cat_u(s, n, sizeof s, rack_n);
     n = cat(s, n, sizeof s, " ");
-    cat(s, n, sizeof s, rack[ui.pick].name);
+    cat(s, n, sizeof s, rack_name(ui.pick));
     tape_word(t, st.sel);
     app_say(t, s);
     ui.redraw = 1;
@@ -1970,7 +2077,7 @@ static void draw_deck(uint32_t k)
     }
     {                                           /* the name, on black where the packs run under it */
         int32_t w, x;
-        name_text(t, d->loaded ? rack[ui.picking && k == ui.pick_deck ? ui.pick : st.tape[k]].name : "NO TAPE",
+        name_text(t, d->loaded ? rack_name(ui.picking && k == ui.pick_deck ? ui.pick : st.tape[k]) : "NO TAPE",
                   96);                          /* (SHIFT + SELECT turning: the tape it would change to) */
         w = text_w(&FONT_T, t);
         x = x0 + 54 - w / 2;
@@ -2000,14 +2107,23 @@ static void draw_wave(void)
     const tp_deck_t *d = &eng.deck[k];
     uint32_t len = d->loaded ? rack[r].len : 0u, s, c;
     const int32_t mid = WV_Y + WV_H / 2, half = WV_H / 2 - 1;
+    static const uint8_t FLAT[WAVE_W];          /* (its waveform not read yet) */
+    const uint32_t ws = wave.slot[r];
     int zoomed = len && zoom.until && zoom_view(r, zoom.end ? st.lend[r] : st.lstart[r]);
-    const uint8_t *pk = zoomed ? zoom.pk : wave.pk[r], *rm = zoomed ? zoom.rm : wave.rm[r];
+    const uint8_t *pk = zoomed ? zoom.pk : ws != WV_NONE ? wave.pk[ws] : FLAT,
+                  *rm = zoomed ? zoom.rm : ws != WV_NONE ? wave.rm[ws] : FLAT;
+    uint32_t top = ws != WV_NONE ? wave.top[ws] : 0u;
     float a0 = zoomed ? (float)zoom.at : 0.0f,                       /* the first sample shown, and columns a sample */
-          per = zoomed ? 1.0f / (float)zoom.per : len ? (float)WAVE_W / (float)len : 0.0f,
-          sc = (float)half / (float)(wave.top[r] ? wave.top[r] : 1u);
+          per = zoomed ? 1.0f / (float)zoom.per : len ? (float)WAVE_W / (float)len : 0.0f, sc;
     int32_t xs = WV_X + rnd(((float)st.lstart[r] - a0) * per), xe = WV_X + rnd(((float)st.lend[r] - a0) * per),
             xh = d->tape.lba == rack[r].lba ? WV_X + (int32_t)(((float)d->pos - a0) * per) : -1;   /* (its own) */
     char t[40], v[12];
+    if (ws != WV_NONE)                          /* (looked at: kept the longer) */
+        wave.used[ws] = ++wave.clock;
+    for (c = 0; zoomed && !top && c < WAVE_W; c++)   /* (zoomed before the whole tape is read: the view's own scale) */
+        if (zoom.pk[c] > top)
+            top = zoom.pk[c];
+    sc = (float)half / (float)(top ? top : 1u);
     for (s = 0; s < 4u; s++) {
         const int32_t y0 = HEAD_H + 42 * (int32_t)s;
         cv_begin(240, 42, C_BLACK);
@@ -2034,7 +2150,7 @@ static void draw_wave(void)
                 w = text_w(&FONT_T, t);
                 cv_text(234 - w, 4, &FONT_T, t, C_LABEL);
             }
-            name_text(t, len ? rack[r].name : "NO TAPE", 228 - w - 10);
+            name_text(t, len ? rack_name(r) : "NO TAPE", 228 - w - 10);
             cv_text(6, 4, &FONT_T, t, len ? C_TEXT : C_LABEL);
         }
         if (len) {
@@ -2355,7 +2471,8 @@ void app_frame(void)
     if (bootscr.on && boot_frame(now, touched))
         return;
     if (wave.news) {                            /* the selected deck's tape's waveform read: shown whole */
-        if (wave.news >> st.tape[st.sel] & 1u)
+        uint32_t ws = wave.slot[st.tape[st.sel]];
+        if (ws != WV_NONE && (wave.news >> ws & 1u))
             ui.redraw = 1;
         wave.news = 0;
     }

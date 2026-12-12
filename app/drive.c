@@ -365,23 +365,32 @@ static void drv_found(void)                     /* USBH_MSG_DRIVE: named, sized,
         drv_ready();
 }
 
-static void drv_ready(void)                     /* a stick in, untested (STICK): its library on the rack */
+static void drv_ready(void)                     /* a stick in, untested (STICK): its library read onto the rack */
+{
+    if (rack_stick || lib_reading)
+        drv_library();
+    else {
+        drv_say("Reading /LOOPS");
+        lib_stick();
+    }
+}
+
+static void drv_library(void)                   /* the library read (lib_tick): the row says how many (STICK) */
 {
     char t[26];
-    uint32_t n = 0, i;
-    const char *p;
-    if (!rack_stick)
-        lib_stick();
-    if (rack_stick) {                           /* "3 tapes on the rack" */
-        if (rack_n >= 10u)
-            t[n++] = (char)('0' + rack_n / 10u);
-        t[n++] = (char)('0' + rack_n % 10u);
-        p = rack_n == 1u ? " tape on the rack" : " tapes on the rack";
-    } else
-        p = "No WAVs in /LOOPS";
-    for (i = 0; p[i] && n < sizeof t - 1u; i++)
-        t[n++] = p[i];
-    t[n] = 0;
+    uint32_t n;
+    if (drv.on != 1u)                           /* (STICK + TEST: the row keeps the test's result) */
+        return;
+    if (lib_reading) {
+        drv_say("Reading /LOOPS");
+        return;
+    }
+    if (!rack_stick) {
+        drv_say("No WAVs in /LOOPS");
+        return;
+    }
+    n = cat_u(t, 0, sizeof t, rack_n);          /* "3 tapes on the rack" */
+    cat(t, n, sizeof t, rack_n == 1u ? " tape on the rack" : " tapes on the rack");
     drv_say(t);
 }
 
@@ -632,6 +641,7 @@ static void drv_tick(void)
     int m = plat_usb_host_msg();
     if (m != USBH_MSG_NONE)
         drv_msg(m);
+    lib_tick();                                 /* (the library being read: a file a pass) */
     if (drv.phase == DP_LIST) {
         drv_list();
         drv_phase(DP_R512);

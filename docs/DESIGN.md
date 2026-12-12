@@ -97,21 +97,24 @@ onto a deck and plays at once. Nothing is copied to play.
 - Later, maybe: write-enabling a master to record straight onto the original. That would be destructive, and clean
   only for mono 16-bit WAVs.
 
-**The library as built (M2's first step).** Once a stick is mounted (on STICK; on STICK + TEST, once its speed test
-ends), `/LOOPS` is read (`sk_scan`, the main loop held meanwhile: the log says how long): the first
-16 WAVs found (any case of `.wav`; a Mac's `._` companions, folders and hidden files left out), each opened once for
-its header (`app/wav.h`: the format, the data chunk, the `smpl` chunk's first loop) and its fast-seek map, then
-closed. They go on the rack sorted by name, each labelled as `make_loops.py` labels a loop (the name before " - ",
-31 characters at most). A file that is not 16/24-bit PCM, mono or stereo, or is in more than 15 pieces on the stick,
-is left out and logged (one in more pieces will want a dub). The decks go onto the rack's first four at once, and SHIFT
+**The library as built (M2).** Once a stick is mounted (on STICK; on STICK + TEST, once its speed test ends),
+`/LOOPS` is read, a file a pass of the main loop (`sk_scan_step`, from `drv_tick`: the main loop held for one file's
+opening at a time; the USB PORT row says "Reading /LOOPS" meanwhile, the decks playing on). It goes into the folders
+in it, three deep and sixteen at most (folders and files starting with "." and hidden ones left out, so a Mac's `._`
+companions are). The first 64 WAVs found (any case of `.wav`; `RACK_MAX`) are each opened once for their header
+(`app/wav.h`: the format, the data chunk, the `smpl` chunk's first loop) and their fast-seek map, then closed; the
+maps lie one after another in a 4 KiB pool (`sk.pool`: a master in one piece takes 4 words). They go on the rack
+sorted by folder (`/LOOPS` itself first), then by name, each labelled as `make_loops.py` labels a loop (the name
+before " - ", 31 characters at most). A file that is not 16/24-bit PCM, mono or stereo, or is in more than 15 pieces
+on the stick, is left out and logged (one in more pieces will want a dub). The decks go onto the rack's first four at once, and SHIFT
 + SELECT picks among the rest. When the stick goes, the rack is the flash's loops again. A master's page is read in
 up to 9 sectors at a time (`sk_stage`), so a mono 16-bit page takes one command, a stereo 16-bit page two, and a
 stereo 24-bit page three. EDIT's waveforms of the masters, and its zoomed view, are read a page at a time while
 the engine wants none (`side_pump`, from `stream_pump`: a page under way ended first, then the zoom's, then the
 waveforms'), their frames summed as they come off the stick, and never begun in a pump run in which the engine asked
 for a page. The engine's drive has master *r* of scan *g* at sector
-(17 + (*g* mod 200) × 16 + *r*) × 2^20, past the flash's loops, so a page cached from another stick or scan is
-never taken for one of these.
+(65 + (*g* mod 60) × 64 + *r*) × 2^20, past the flash's loops, so a page cached from another stick or scan is
+never taken for one of these (a master's first 2^28 samples, ~1.7 hours, have a place: past that it is cut).
 
 **Streaming.** Once a deck's file is open, the decks never go through FatFs.
 
@@ -582,16 +585,16 @@ and no click going round the echo. The sum is clamped to 24 bits; a limiter come
 | The debug log's save buffer (one store object) | 3.75 KiB | pool |
 | Engine state with its mix and four send buses (`tp_engine_t`, measured on the device) | 7.8 KiB | RAM |
 | The effects' state, the reverb's block, the chorus's and the flanger's lines (1,024 + 512 int16; fx.c's bss) | 5.2 KiB | RAM |
-| The tapes' waveforms for EDIT: 16 × 228 columns (the rack), a peak and an RMS byte each | 7.1 KiB | RAM |
+| The tapes' waveforms for EDIT: 16 slots × 228 columns, a peak and an RMS byte each (the decks' tapes', then the last looked at) | 7.1 KiB | RAM |
 | FatFs (`FF_FS_TINY`), long-name buffer, the USB drive's buffers | ~2 KiB | RAM |
 | The stick's probe's buffer, a 16 KiB command (`app/drive.c`; M1's first stage only) | 16 KiB | pool |
 | Staging buffer for converting a master's pages: 9 sectors, a page of mono 16-bit however it falls (`app/stick.c`) | 4.5 KiB | pool |
 | Bitmap of the dub filling in (one at a time) | 4 KiB | pool |
-| The library (`stick.c`): each master's fast-seek map (16 × 32 entries, up to 15 pieces), header and label; the rack (16 tapes); EDIT's zoomed view being read off the stick | ~5.3 KiB | RAM |
+| The library (`stick.c`): 64 masters' headers and labels, their fast-seek maps (a 4 KiB pool), the folders' names, the scan's path and folders; the rack (64 tapes, their loops); EDIT's zoomed view being read off the stick | ~12 KiB | RAM |
 | The output recorder's ring, 16-bit stereo, riding out the stick's write stalls (sized by M1: 64 KiB is 0.37 s) | ~64 KiB | pool |
 
-**The library build (M2's first step), measured:** 394 KiB of the 464 (RAM code 5 KiB, RAM 56, pool 333), 70 KiB
-free past the spare; the image 814 KB with seven loops. The library adds 9.9 KiB (EDIT's zoom of a master 0.5).
+**The library build (M2, 64 masters), measured:** 400 KiB of the 464 (RAM code 5 KiB, RAM 63, pool 333), 64 KiB
+free past the spare; the image 816 KB with seven loops. The library adds 16.7 KiB (16 masters: 9.9).
 
 **The flash build, measured:** 365 KiB of the packed budget's 464 (RAM code 5 KiB, RAM 48, pool 312), 91 KiB free
 past the 8 KiB kept spare; the image 867 KB of the 881 KB slot (`app_end` 0xDC000, §9), 701 KiB of it eight loops.
@@ -717,7 +720,8 @@ selected and the controls are its:
     Never saved (D2). On STICK a stick's library goes on the rack as soon as it is mounted; on STICK + TEST its
     speed is tested first (a scratch file written and deleted), the flash's loops on the rack meanwhile. Turned
     between the two with a stick in, the test begins or stops. Its right side says what the port has: "A
-    computer's, every start", looking for a stick, "3 tapes on the rack" (or "No WAVs in /LOOPS"), testing its
+    computer's, every start", looking for a stick, "Reading /LOOPS", "3 tapes on the rack" (or "No WAVs in
+    /LOOPS"), testing its
     speed, the result ("R 612 W 405 KB/S"), or what went wrong (no FAT file system, would not start, not a stick,
     gone).
 - **SAVE held a second** saves the debug log to the flash (§8.2).
@@ -798,9 +802,10 @@ selected and the controls are its:
     its loop. A tape's loop points are its own, kept in the rack (and the session), so changing back finds the
     trim. Two decks may hold one tape (one loop at two speeds, phasing) and share its loop points; two loops of one
     file are two tapes.
-  - **How many:** on the stick a tape not playing is ~80 bytes (name, where the file lies, format, loop points):
-    64 (~5 KiB); a change reads its first page, ~10–30 ms. In the flash build, sixteen (`RACK_MAX`; the
-    waveforms are 456 bytes each), in ~64 s of loops at 22.05 kHz (§9).
+  - **How many:** 64 (`RACK_MAX`). A tape not playing is ~120 bytes on the stick (its label, header, loop points
+    and where its file lies). EDIT's waveforms (456 bytes each) are kept for 16 tapes: the decks' first, then
+    every tape's if they all fit, else the ones last looked at, the longest ago making room, read again when
+    wanted. The flash build holds what fits in the image (~64 s of loops at 22.05 kHz, §9).
   - Filled from the library (a file, or a folder's WAVs at once); in the flash build, its loops.
 - **Screen:** a recording deck's shell red, the top line showing the drive's load. Earlier draft: the loops as
   waveform rings turning past a head, kept as a possible view.
@@ -912,8 +917,12 @@ there before it goes on the device.
     four decks played off the stick together with no dropout and no late render, the stream's gap at most 5 ms,
     the CPU 47–50 %; deck 4 turned through all 16 at once, clean; pulled out, the flash's loops back. (The files
     were MP3 inside WAV, format 0x55, which the library refuses: converted to PCM first.) Not yet tried there:
-    START and END on a master (the zoom, the landing). Still to do: dubs and `/TAPES`, folders and more than 16
-    masters, and the ring screen.
+    START and END on a master (the zoom, the landing).
+  - **Then, in the simulator (2026-12-11):** 64 masters, and the folders in `/LOOPS`: a stick with 71 in four
+    folders and the top (and a hidden folder, and one four deep): the first 64 taken, sorted by folder then name,
+    read a file a pass (no dropout meanwhile); EDIT's waveforms in 16 slots, deck 1 turned through 16 tapes (17
+    read, the oldest making room); pulled out mid-reading, the reading called off. Still to do: the library screen
+    (browsing past the rack, a folder's WAVs at once), dubs and `/TAPES`, and the ring screen.
 - **M3, four decks:** the character pages, the effects, the mixer. RAM code if the render stalls.
 - **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT; sessions on the stick.
 - **M5, release:**
