@@ -902,13 +902,18 @@ there before it goes on the device.
   - Browse the library and load a master (or a tape), played where it is.
   - Play, speed, reverse, motor, loop points.
   - The ring screen.
-  - **First step, done (2026-12-11, in the simulator; not yet on the device):** once a stick's test ends, its
+  - **First step, done (2026-12-11, in the simulator, then on the device):** once a stick's test ends, its
     `/LOOPS` masters are the rack (`app/stick.c`, `app/wav.h`), so SHIFT + SELECT browses them and every deck
     control plays them where they are; their waveforms for EDIT are read off the stick while the decks want no
     page; the flash's loops come back when the stick goes. Then: the library as soon as the stick is mounted (the
     speed test only on STICK + TEST), EDIT's zoom on a master, and seeks and changes that wait for a page's run
-    past where they land (a START turned on a master dropped out without it). Still to do: dubs and `/TAPES`,
-    folders and more than 16 masters, and the ring screen.
+    past where they land (a START turned on a master dropped out without it). On the device (the 4 GB "General
+    UDisk", 16 masters, 15 of them mono 16-bit at 44.1 kHz in 2 pieces, one stereo in 1): `/LOOPS` read in 278 ms;
+    four decks played off the stick together with no dropout and no late render, the stream's gap at most 5 ms,
+    the CPU 47–50 %; deck 4 turned through all 16 at once, clean; pulled out, the flash's loops back. (The files
+    were MP3 inside WAV, format 0x55, which the library refuses: converted to PCM first.) Not yet tried there:
+    START and END on a master (the zoom, the landing). Still to do: dubs and `/TAPES`, folders and more than 16
+    masters, and the ring screen.
 - **M3, four decks:** the character pages, the effects, the mixer. RAM code if the render stalls.
 - **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT; sessions on the stick.
 - **M5, release:**
