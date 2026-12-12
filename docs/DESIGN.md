@@ -97,6 +97,22 @@ onto a deck and plays at once. Nothing is copied to play.
 - Later, maybe: write-enabling a master to record straight onto the original. That would be destructive, and clean
   only for mono 16-bit WAVs.
 
+**The library as built (M2's first step).** Once a stick is mounted (on STICK; on STICK + TEST, once its speed test
+ends), `/LOOPS` is read (`sk_scan`, the main loop held meanwhile: the log says how long): the first
+16 WAVs found (any case of `.wav`; a Mac's `._` companions, folders and hidden files left out), each opened once for
+its header (`app/wav.h`: the format, the data chunk, the `smpl` chunk's first loop) and its fast-seek map, then
+closed. They go on the rack sorted by name, each labelled as `make_loops.py` labels a loop (the name before " - ",
+31 characters at most). A file that is not 16/24-bit PCM, mono or stereo, or is in more than 15 pieces on the stick,
+is left out and logged (one in more pieces will want a dub). The decks go onto the rack's first four at once, and SHIFT
++ SELECT picks among the rest. When the stick goes, the rack is the flash's loops again. A master's page is read in
+up to 9 sectors at a time (`sk_stage`), so a mono 16-bit page takes one command, a stereo 16-bit page two, and a
+stereo 24-bit page three. EDIT's waveforms of the masters, and its zoomed view, are read a page at a time while
+the engine wants none (`side_pump`, from `stream_pump`: a page under way ended first, then the zoom's, then the
+waveforms'), their frames summed as they come off the stick, and never begun in a pump run in which the engine asked
+for a page. The engine's drive has master *r* of scan *g* at sector
+(17 + (*g* mod 200) × 16 + *r*) × 2^20, past the flash's loops, so a page cached from another stick or scan is
+never taken for one of these.
+
 **Streaming.** Once a deck's file is open, the decks never go through FatFs.
 
 - FatFs's fast seek (`FF_USE_FASTSEEK`, on in fm1-base) gives each deck a map of where its file's clusters lie, so
@@ -297,7 +313,8 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
   taking its time (`FM1B_HOST_DRIVE_CMD_US`, `FM1B_HOST_DRIVE_SECTOR_US`). A stream, as `plat_sd_read_next`, comes
   with stage 2.
 - **The probe** (`app/drive.c`), stage 1's test on the device. The settings page's USB PORT row (§6) makes the port a
-  host. A stick found is logged (its name and size), mounted, and its `/LOOPS` listed. Then it is timed:
+  host. A stick found is logged (its name and size) and mounted. On STICK + TEST its `/LOOPS` is listed, then it is
+  timed (on STICK its library goes on the rack at once, untimed):
   - raw reads: 256 of 512 B, 128 of 4 KiB and 64 of 16 KiB a command, each kind 4 MiB from the last, so the
     stick's own cache does not help. The 4 KiB reads go three times: first with their packets moved by the main
     loop, then by the interrupt, as every other phase is (stage 2), and then 256 of them begun and polled
@@ -452,10 +469,13 @@ the same files.
 - Two decks may play the same tape, but only one may record on it, because each deck has its own cache.
 - **A seek waits for its pages.** `tp_seek` (a cue, a jump) asks the streamer for the pages at the target first, and
   the head jumps only once they are in (a quarter second at most, then it jumps anyway). The old place fades out
-  over the splice's FADE, so a jump does not click (tested on a drive with 3 ms a command: no dropout).
+  over the splice's FADE, so a jump does not click (tested on a drive with 3 ms a command: no dropout). "The pages
+  at the target" are the tape from just behind it to a page past it, the way the head goes (`tp_lands`: at most two
+  pages). A landing a few samples before its page's end once dropped out on the stick, the head off the page before
+  the next came in. The flash hid it: its pages decode at once.
 - **A tape change is a seek onto another tape.** `tp_change` (the rack, §6) gives a deck its next tape and that
   tape's loop points; until the change the head keeps the loop it has, and the streamer fetches the new tape's pages
-  at its loop start. NOW changes once those pages are in (a quarter second at most), the old tape fading out over
+  at its loop start (a page's run past it, as a seek's). NOW changes once those pages are in (a quarter second at most), the old tape fading out over
   FADE as the new one starts. LOOP changes at the very sample the playing loop comes round: the old tape's run past
   its loop end fades out, the new one starting on its loop start (the overshoot carried over). Called with no tape it
   calls a waiting change off. The cache is keyed by where pages lie on the drive, so the fading tail reads the old
@@ -565,10 +585,13 @@ and no click going round the echo. The sum is clamped to 24 bits; a limiter come
 | The tapes' waveforms for EDIT: 16 × 228 columns (the rack), a peak and an RMS byte each | 7.1 KiB | RAM |
 | FatFs (`FF_FS_TINY`), long-name buffer, the USB drive's buffers | ~2 KiB | RAM |
 | The stick's probe's buffer, a 16 KiB command (`app/drive.c`; M1's first stage only) | 16 KiB | pool |
-| Staging buffer for converting a master's pages | 4 KiB | pool |
+| Staging buffer for converting a master's pages: 9 sectors, a page of mono 16-bit however it falls (`app/stick.c`) | 4.5 KiB | pool |
 | Bitmap of the dub filling in (one at a time) | 4 KiB | pool |
-| Fast-seek maps of the decks' files (4 × 32 entries) | 0.5 KiB | RAM |
+| The library (`stick.c`): each master's fast-seek map (16 × 32 entries, up to 15 pieces), header and label; the rack (16 tapes); EDIT's zoomed view being read off the stick | ~5.3 KiB | RAM |
 | The output recorder's ring, 16-bit stereo, riding out the stick's write stalls (sized by M1: 64 KiB is 0.37 s) | ~64 KiB | pool |
+
+**The library build (M2's first step), measured:** 394 KiB of the 464 (RAM code 5 KiB, RAM 56, pool 333), 70 KiB
+free past the spare; the image 814 KB with seven loops. The library adds 9.9 KiB (EDIT's zoom of a master 0.5).
 
 **The flash build, measured:** 365 KiB of the packed budget's 464 (RAM code 5 KiB, RAM 48, pool 312), 91 KiB free
 past the 8 KiB kept spare; the image 867 KB of the 881 KB slot (`app_end` 0xDC000, §9), 701 KiB of it eight loops.
@@ -690,8 +713,11 @@ selected and the controls are its:
     back to the loop playing calls a waiting change off.
   - ACCENT: the highlight colour (C_SEL: the selected cassette, the page, bars, ticks, the boot screen's name):
     orange (the default), amber, red, pink, violet, blue, cyan, green. Loaded before the boot screen is drawn.
-  - USB PORT: COMPUTER (always, at a start) or STICK, the port a host for a stick (§3, the probe). Never saved
-    (D2). Its right side says what the port has: "A computer's, every start", looking for a stick, testing its
+  - USB PORT: COMPUTER (always, at a start), STICK, or STICK + TEST: the port a host for a stick (§3, the probe).
+    Never saved (D2). On STICK a stick's library goes on the rack as soon as it is mounted; on STICK + TEST its
+    speed is tested first (a scratch file written and deleted), the flash's loops on the rack meanwhile. Turned
+    between the two with a stick in, the test begins or stops. Its right side says what the port has: "A
+    computer's, every start", looking for a stick, "3 tapes on the rack" (or "No WAVs in /LOOPS"), testing its
     speed, the result ("R 612 W 405 KB/S"), or what went wrong (no FAT file system, would not start, not a stick,
     gone).
 - **SAVE held a second** saves the debug log to the flash (§8.2).
@@ -729,7 +755,9 @@ selected and the controls are its:
       columns), the times shown at the top right in orange (ZOOM 0.00 TO 1.14 S), the same scale as the whole
       tape's. Read from the flash as the view moves (`zoom_view`: about 12 pages decoded, a few ms of the main loop),
       and only when the marker comes within a tenth of the view's edge: then it is centred on it again. A tape too
-      short to gain (under 2.3 s) is not zoomed.
+      short to gain (under 2.3 s) is not zoomed. A master on the stick: its view read off it a page at a time while
+      the engine wants none (`zoom_pump`, ~25 pages: a mono 16-bit master's ~0.15 s on the FM-1's stick, a stereo
+      24-bit one's three times that), the view before it shown till then (none yet: the whole tape).
   - **Under the cassettes:** the page's set of four, each a name, a value and a bar, and the sets' ticks on the
     right. A message too long for the top line hides the pages' names while it shows.
 
@@ -794,9 +822,11 @@ selected and the controls are its:
 ## 8. Testing
 
 - `sh tests/run_tests.sh` (any Linux/WSL with a C compiler) builds `tests/tape_test.c` under ASan/UBSan
-  (float-cast-overflow too) and runs it: 43 checks.
+  (float-cast-overflow too) and runs it: 70 checks.
   - Playback bit-exact at speed 1, backwards, at ½, and round a loop inside a tape.
-  - The splice's crossfade; a seek to a page not yet loaded (no dropout, the head lands where it was sent).
+  - The splice's crossfade; a seek to a page not yet loaded (no dropout, the head lands where it was sent), and
+    one landing a few samples from its page's end, each way (the next page in first). A change at once onto a loop
+    starting so.
   - A stopped tape is silent, parked or stopped by its motor, and unity at speed 1.
   - Recording bit-exact at speed 1 (onto a tape longer than the cache, written back through the streamer).
   - PRE halving a pass; recording at ½ and ×2 (the pitch on the tape); a 22.05 kHz tape recorded and played at pitch.
@@ -872,6 +902,13 @@ there before it goes on the device.
   - Browse the library and load a master (or a tape), played where it is.
   - Play, speed, reverse, motor, loop points.
   - The ring screen.
+  - **First step, done (2026-12-11, in the simulator; not yet on the device):** once a stick's test ends, its
+    `/LOOPS` masters are the rack (`app/stick.c`, `app/wav.h`), so SHIFT + SELECT browses them and every deck
+    control plays them where they are; their waveforms for EDIT are read off the stick while the decks want no
+    page; the flash's loops come back when the stick goes. Then: the library as soon as the stick is mounted (the
+    speed test only on STICK + TEST), EDIT's zoom on a master, and seeks and changes that wait for a page's run
+    past where they land (a START turned on a master dropped out without it). Still to do: dubs and `/TAPES`,
+    folders and more than 16 masters, and the ring screen.
 - **M3, four decks:** the character pages, the effects, the mixer. RAM code if the render stalls.
 - **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT; sessions on the stick.
 - **M5, release:**

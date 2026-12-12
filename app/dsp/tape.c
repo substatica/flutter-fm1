@@ -15,6 +15,7 @@ static void (*volatile const tp_fence)(void) = tp_nop;
                                                  * two make up the rest) */
 #define TP_STILL 0.25f                          /* below this speed the playback fades with it: a stopped tape is silent */
 #define TP_SEEK_WAIT 0.25f                      /* seconds a seek waits for its pages at most, then jumps anyway */
+#define TP_RUNWAY ((int32_t)TP_PAGE - 1)        /* a jump's landing: tape the head has in before it goes (tp_lands) */
 #define TP_FLUSH_SLACK 8192.0f                  /* output frames: a read needed later than this lets a write go first */
 
 /* ------------------------------------------------------------------------------------------------ helpers --- */
@@ -117,6 +118,15 @@ static int tp_slot(tp_deck_t *d, uint32_t lba)
 static int tp_has(tp_deck_t *d, const tp_tape_t *t, int32_t i)
 {
     return (uint32_t)i >= t->len || tp_slot(d, tp_lba(t, i)) >= 0;
+}
+
+/* a jump (a seek, a change) lands at s, in [ls, le), the head going `way`: the tape round s in, and a page's run past
+ * it, so the head is not off the landing page before the next comes in (a stick's comes some ms after it is asked;
+ * the flash's at once). At most two pages: the streamer asks for them together (tp_need) */
+static int tp_lands(tp_deck_t *d, const tp_tape_t *t, int32_t s, int32_t way, int32_t ls, int32_t le)
+{
+    return tp_has(d, t, tp_wrap(s - 2, ls, le)) && tp_has(d, t, tp_wrap(s + 2, ls, le)) &&
+           tp_has(d, t, tp_wrap(s + (way < 0 ? -TP_RUNWAY : TP_RUNWAY), ls, le));
 }
 
 static inline float tp_get(tp_deck_t *d, const tp_tape_t *t, int32_t i, int *miss)
@@ -260,8 +270,7 @@ static int tp_change_now(tp_engine_t *e, tp_deck_t *d, uint32_t n)
     int32_t ls, le, s = 0;
     if (tp_span(d->next.len, d->p.loop_start, d->p.loop_end, &ls, &le)) {
         s = tp_way(d) < 0 ? le - 1 : ls;
-        if (!(tp_has(d, &d->next, tp_wrap(s - 2, ls, le)) && tp_has(d, &d->next, tp_wrap(s + 2, ls, le))) &&
-            (float)d->next_wait < TP_SEEK_WAIT * e->out_rate) {
+        if (!tp_lands(d, &d->next, s, tp_way(d), ls, le) && (float)d->next_wait < TP_SEEK_WAIT * e->out_rate) {
             d->next_wait += n;
             return 0;
         }
@@ -315,14 +324,13 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
         int32_t s;
         way = tp_way(d);
         s = way < 0 ? nle - 1 : nls;
-        ready = tp_has(d, &d->next, tp_wrap(s - 2, nls, nle)) && tp_has(d, &d->next, tp_wrap(s + 2, nls, nle));
+        ready = tp_lands(d, &d->next, s, way, nls, nle);
     }
     /* a seek (tp_seek) jumps once the pages there are in (the streamer loads them first), or TP_SEEK_WAIT on; the
      * old place fades out behind it as the loop point's tail does */
     if (d->seek >= 0) {
         int32_t s = tp_wrap(d->seek < len ? d->seek : len - 1, ls, le);
-        if ((tp_has(d, &d->tape, tp_wrap(s - 1, ls, le)) && tp_has(d, &d->tape, tp_wrap(s + 2, ls, le))) ||
-            (float)d->seek_wait >= TP_SEEK_WAIT * e->out_rate) {
+        if (tp_lands(d, &d->tape, s, tp_way(d), ls, le) || (float)d->seek_wait >= TP_SEEK_WAIT * e->out_rate) {
             d->tail_tape = d->tape;
             d->tail_pos = d->pos;
             d->tail_frac = d->frac;
@@ -732,14 +740,16 @@ static void tp_needs(const tp_deck_t *d, tp_need_t *w)
         return;
     if (d->seek >= 0) {                         /* a seek's pages first: the head waits for them */
         int32_t len = (int32_t)d->tape.len, s = tp_wrap(d->seek < len ? d->seek : len - 1, ls, le);
-        tp_need_add(t, w, tp_wrap(s - 1, ls, le), 0);
+        tp_need_add(t, w, tp_wrap(s - 2, ls, le), 0);
         tp_need_add(t, w, tp_wrap(s + 2, ls, le), 0);
+        tp_need_add(t, w, tp_wrap(s + dir * TP_RUNWAY, ls, le), 0);
     }
     if ((when == TP_CHANGE_NOW || when == TP_CHANGE_LOOP) &&
         tp_span(d->next.len, d->p.loop_start, d->p.loop_end, &nls, &nle)) {   /* a change's, where the head lands */
         int32_t s = dir < 0 ? nle - 1 : nls;
         tp_need_add(&d->next, w, tp_wrap(s - 2, nls, nle), 0);
         tp_need_add(&d->next, w, tp_wrap(s + 2, nls, nle), 0);
+        tp_need_add(&d->next, w, tp_wrap(s + dir * TP_RUNWAY, nls, nle), 0);
     }
     if (d->tail_left) {                         /* a tail fading, on the tape it reads (across a change, the old) */
         tp_need_add(&d->tail_tape, w, d->tail_pos, 0);

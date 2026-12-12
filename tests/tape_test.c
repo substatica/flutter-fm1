@@ -247,6 +247,35 @@ static void test_seek(void)
           "seek: the head at %d, sent to %u", (int)E.deck[0].pos, to);
 }
 
+/* a seek landing a few samples from its page's end (each way), on a slow drive: the head waits for the next page too,
+ * so it does not run off the landing page before that comes in (a stick's pages come a few ms after they are asked) */
+static void test_seek_edge(void)
+{
+    uint32_t len = 200000, lba = 1000, j, w;
+    int16_t *t;
+    tp_tape_t tape = tape_at(lba, len, 44100, 0);
+    for (w = 0; w < 2u; w++) {
+        int32_t to = w ? 74 * (int32_t)TP_PAGE + 3 : 74 * (int32_t)TP_PAGE - 6;   /* (s - 2 .. s + 2 on its page) */
+        setup(65536, 1e6, 0.003);               /* 3 ms a command */
+        t = sim_samples(&D, lba);
+        for (j = 0; j < len; j++)
+            t[j] = pat(j);
+        tp_load(&E, 0, &tape, 0);
+        plain(&E.deck[0].p, w ? -1.0f : 1.0f);
+        E.deck[0].p.fade = 0.01f;
+        if (w)
+            tp_seek(&E, 0, 30000);
+        sim_settle(&D, &E, &IO);
+        run(0, 0, 13230);                       /* 0.3 s */
+        tp_seek(&E, 0, (uint32_t)to);
+        run(0, 0, 17640);                       /* 0.4 s */
+        CHECK(E.deck[0].underruns == 0, "seek %s to %d, by its page's end: %u underruns (the next page first)",
+              w ? "back" : "on", (int)to, E.deck[0].underruns);
+        CHECK(E.deck[0].seek < 0 && (w ? E.deck[0].pos < to : E.deck[0].pos > to), "seek %s: the head at %d, sent to "
+              "%d", w ? "back" : "on", (int)E.deck[0].pos, (int)to);
+    }
+}
+
 /* two tapes of one level each, +10000 and -10000: a change between them is a swing of 2 x 2,560,000 in the mix */
 static void two_tapes(tp_tape_t *a, tp_tape_t *b, uint32_t len, double overhead)
 {
@@ -291,6 +320,25 @@ static void test_change_now(void)
     CHECK(E.deck[0].pos >= 5000 && E.deck[0].pos < 5000 + (int32_t)(n - at), "change now: the head at %d, not on from "
           "5000", (int)E.deck[0].pos);
     free(out);
+}
+
+/* a change at once onto a loop starting a few samples from its page's end: the head waits for the next page too */
+static void test_change_now_edge(void)
+{
+    tp_tape_t a, b;
+    int32_t ls = 2 * (int32_t)TP_PAGE - 6;
+    two_tapes(&a, &b, 40000, 0.003);            /* 3 ms a command */
+    tp_load(&E, 0, &a, 0);
+    plain(&E.deck[0].p, 1.0f);
+    E.deck[0].p.fade = 0.01f;
+    sim_settle(&D, &E, &IO);
+    run(0, 0, 4410);
+    tp_change(&E, 0, &b, TP_CHANGE_NOW, (uint32_t)ls, 30000);
+    run(0, 0, 8820);
+    CHECK(E.deck[0].next_on == TP_CHANGE_NONE && E.deck[0].tape.lba == b.lba, "change now by a page's end: not on the "
+          "new tape");
+    CHECK(E.deck[0].underruns == 0, "change now onto a loop from %d, by its page's end: %u underruns (the next page "
+          "first)", (int)ls, E.deck[0].underruns);
 }
 
 /* a change as the head comes round: the old tape plays its loop out (its own ends, though the new tape's are set
@@ -1002,7 +1050,9 @@ int main(void)
     test_loop_region();
     test_splice_fade();
     test_seek();
+    test_seek_edge();
     test_change_now();
+    test_change_now_edge();
     test_change_loop();
     test_standstill();
     test_gain_glide();

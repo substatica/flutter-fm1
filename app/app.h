@@ -31,6 +31,12 @@ enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_LOG, OBJ_NOBJ };
 #define APP_STATS_LAYOUT "drops 2 io 1 gap_ms 2 cpu_max 1 playing 1"
 #define APP_STATS_QUIET
 
+/* the host simulator's checks (host/plat_host.c "expect"): rack (its tapes), rack_stick (1: the stick's library),
+ * sk_pages and sk_errors (masters' pages read off the stick, and failed), io_errors (the engine's), deckN_under (deck N's
+ * dropout blocks since its tape went on), deckN_stick (1: deck N on a stick's master) */
+#define APP_HOST_EXPECT
+int app_expect(const char *what, int *got);
+
 /* the contract: the platform calls these */
 void app_init(void);
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12);

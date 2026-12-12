@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 flutter contributors */
 /* The stick's probe (docs/DESIGN.md §3, M1's first stage). The settings page's USB PORT row makes the port a host
- * (STICK) or a device again (COMPUTER). It is never saved: every start is a device, so the FM-1 can always be updated.
- * A stick found is named, sized and mounted, its /LOOPS listed, and its speed measured:
+ * (STICK, or STICK + TEST) or a device again (COMPUTER). It is never saved: every start is a device, so the FM-1 can
+ * always be updated. A stick found is named, sized and mounted; then on STICK its library goes on the rack at once
+ * (lib_stick, M2), and on STICK + TEST its /LOOPS is listed and its speed measured first:
  *   - raw reads of 512 B, 4 KiB (a page) and 16 KiB a command, from five places 4 MiB apart. The 4 KiB reads go
  *     three times: first with their packets moved by the main loop (as felucca-bsp's first stage did), then, as in
  *     every other phase, by USB0's interrupt (its second stage), to compare; and then begun and left going
@@ -13,7 +14,8 @@
  *   - that file read back in 16 KiB and checked byte for byte, then deleted.
  * A stick's start is logged step by step (plat_drive_trace), and one that will not start is tried again, slowly
  * (felucca-bsp's second way: a NODRIVE, "another way next"), so a stick that fails says where.
- * Nothing else on the stick is written: the masters in /LOOPS are only listed. Each command is timed, and each phase
+ * Turned between STICK and STICK + TEST with a stick in, the test begins (its library off the rack until it ends) or
+ * stops (the library on). Nothing else on the stick is written: the masters in /LOOPS are only read. Each command is timed, and each phase
  * logs its rate, its mean and longest command, and how long the commands took (a histogram). A command blocks until
  * the stick answers (but the begun ones), so a pass of the main loop runs commands for DRV_SLICE_MS and leaves the
  * rest to the screen and the streamer. While the port is a host there is no serial log: its lines wait in the ring,
@@ -38,7 +40,7 @@ static const uint32_t DP_COUNT[DP_DONE] = {0, 0, 256u, 128u, 128u, 256u, 64u, 12
 static const uint8_t DRV_MS[DRV_NB - 1u] = {1, 2, 5, 10, 20, 50, 100};
 
 static struct {
-    uint8_t on;                                 /* the row: 0 COMPUTER, 1 STICK */
+    uint8_t on;                                 /* the row: 0 COMPUTER, 1 STICK, 2 STICK + TEST */
     uint8_t phase;                              /* DP_* */
     uint8_t mounted, f_open;
     char status[26];                            /* the row's line */
@@ -81,9 +83,10 @@ static void drv_settle(void)                    /* a read begun: waited for (drv
     drv.begun = 0;
 }
 
-static void drv_stop(void)                      /* the test stopped, the stick unmounted */
+static void drv_stop(void)                      /* the test stopped, the stick unmounted, the flash's loops back */
 {
     drv_settle();
+    lib_gone();
     plat_drive_irq(1);
     drv_close(1);
     if (drv.mounted)
@@ -92,12 +95,36 @@ static void drv_stop(void)                      /* the test stopped, the stick u
     drv.phase = DP_IDLE;
 }
 
-static void drv_switch(int on)                  /* the row: the port a host for a stick, or a device again */
+static void drv_phase(uint32_t p);
+static void drv_ready(void);
+
+static void drv_switch(int on)                  /* the row: the port a host for a stick (tested or not), or a device */
 {
-    if (!on == !drv.on)
+    if (on == drv.on)
         return;
+    if (!on == !drv.on) {                       /* STICK <-> STICK + TEST: the port stays a host */
+        drv.on = (uint8_t)on;
+        if (!drv.mounted)
+            return;
+        if (on == 2) {                          /* the stick in: its test now, the flash's loops on the rack meanwhile */
+            lib_gone();
+            drv.bad = drv.sbad = 0;
+            drv_say("Testing its speed");
+            drv_phase(DP_LIST);
+        } else {
+            if (drv.phase != DP_IDLE && drv.phase != DP_DONE) {
+                drv_settle();
+                plat_drive_irq(1);
+                drv_close(1);
+                dbg_log("stick test: stopped");
+            }
+            drv.phase = DP_IDLE;
+            drv_ready();
+        }
+        return;
+    }
     drv_stop();
-    drv.on = (uint8_t)(on != 0);
+    drv.on = (uint8_t)on;
     dbg_log("USB port: %s", on ? "a host, for a stick (this log waits here until the port is a device again)"
                                : "a device again");
     plat_usb_host(on);
@@ -331,8 +358,31 @@ static void drv_found(void)                     /* USBH_MSG_DRIVE: named, sized,
     }
     drv.mounted = 1;
     app_say("STICK", plat_drive_name());
-    drv_say("Testing its speed");
-    drv_phase(DP_LIST);
+    if (drv.on == 2) {
+        drv_say("Testing its speed");
+        drv_phase(DP_LIST);
+    } else
+        drv_ready();
+}
+
+static void drv_ready(void)                     /* a stick in, untested (STICK): its library on the rack */
+{
+    char t[26];
+    uint32_t n = 0, i;
+    const char *p;
+    if (!rack_stick)
+        lib_stick();
+    if (rack_stick) {                           /* "3 tapes on the rack" */
+        if (rack_n >= 10u)
+            t[n++] = (char)('0' + rack_n / 10u);
+        t[n++] = (char)('0' + rack_n % 10u);
+        p = rack_n == 1u ? " tape on the rack" : " tapes on the rack";
+    } else
+        p = "No WAVs in /LOOPS";
+    for (i = 0; p[i] && n < sizeof t - 1u; i++)
+        t[n++] = p[i];
+    t[n] = 0;
+    drv_say(t);
 }
 
 static void drv_done(void)                      /* the test's end: the file gone, its sum on the row and in the log */
@@ -373,6 +423,7 @@ static void drv_done(void)                      /* the test's end: the file gone
     }
     app_say("STICK SPEED", t);
     drv_say(t);
+    lib_stick();                                /* (M2: its library's masters onto the rack) */
 }
 
 static void drv_end_phase(void)                 /* a phase's line in the log, and the next phase begun */
