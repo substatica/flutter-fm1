@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 flutter contributors */
-/* flutter, the flash build (docs/DESIGN.md §9, M0): the tape engine (app/dsp) on loops kept in the firmware
- * (tools/make_loops.py: IMA ADPCM pages, decoded as the decks reach them, so the engine streams them as it will a
- * USB stick's), the cassette screen, and the debug log (dbg.c). No recording: there is no input yet, and the loops
- * are masters. The loops are the rack: up to 16 tapes, the four decks taking any of them, on the fly.
+/* flutter (docs/DESIGN.md §9, M2): the tape engine (app/dsp) on master tapes from a USB stick's library (stick.c:
+ * SAVE's page lists the stick's folders, and a WAV chosen goes on the rack, played where it is; or a dub made of it in
+ * /TAPES, dub.c), the cassette screen, and the
+ * debug log (dbg.c). No recording yet. The rack: up to 64 tapes, the four decks taking any of them, on the fly; it
+ * starts empty, as do the decks. A developer's build can have loops kept in the firmware instead (local/dev_loops.h,
+ * tools/make_loops.py: IMA ADPCM pages, decoded as the decks reach them, so the engine streams them as it does a
+ * stick's), on the rack while no stick is in.
  *
  * Controls (docs/DESIGN.md §6): one tape is selected, and the controls are its. SELECT turns to the tape (as do two
  * keys a tape; on the settings page, to a setting), and SHIFT + SELECT turns its deck through the rack (the tape
@@ -18,7 +21,8 @@
  * setting: PLAY, MUTE, DRAG, PUSH, REVERSE, THROW or DAMAGE; PLAY, DRAG and MUTE at first) and two keys selecting it
  * (input()). GLO opens the settings page (draw_cfg), kept in the store. SHIFT held: PLAY plays every tape (none was
  * playing) or pauses them all, and PRESET and the dials move every tape's value the same (the tapes' keys stay their
- * own). SAVE held a second saves the debug log.
+ * own). SAVE opens the library page (draw_lib: the stick listed from its top, SEL puts a WAV on the rack or takes it
+ * off, OCT+ makes a dub); SHIFT + SAVE saves the debug log.
  *
  * Part of the unity build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in
  * scope. */
@@ -37,21 +41,21 @@ typedef struct {
 } fl_loop_t;
 #if defined(FL_LOOPS_FILE)                      /* (another set, a test's: -DFL_LOOPS_FILE='"path/loops.h"') */
 #include FL_LOOPS_FILE
-#elif __has_include("../local/loops.h")
-#include "../local/loops.h"
-#else                                           /* (no loops made: four empty decks) */
+#elif __has_include("../local/dev_loops.h")     /* (a developer's build: loops in the firmware, while no stick is in) */
+#include "../local/dev_loops.h"
+#else                                           /* (none: the tapes come from a stick's library) */
 #define FL_LOOP_RATE 22050u
 #define FL_NLOOPS 0u
 static const fl_loop_t FL_LOOPS[1] = {{"", "", 0u, 0u, 0u}};
 static const uint8_t FL_DATA[1] = {0};
 #endif
-#define RACK_MAX 64u                            /* the rack: the tapes the decks take (the flash's loops, or a stick's
-                                                 * masters) */
+#define RACK_MAX 64u                            /* the rack: the tapes the decks take (a stick's masters; a developer's
+                                                 * build's loops while no stick is in) */
 #ifndef FL_WAV_LOOPS                            /* (made before make_loops read the WAVs' own loops, or none: none) */
 static const uint32_t FL_WAV_LOOP[RACK_MAX][2];
 #endif
 #if FL_NLOOPS > RACK_MAX
-#error "local/loops.h: more loops than the rack holds (RACK_MAX)"
+#error "local/dev_loops.h: more loops than the rack holds (RACK_MAX)"
 #endif
 
 /* the flash as the engine's drive: loop k's page p is sectors (k + 1) * FL_LBA_GAP + p * TP_PAGE_SECTORS; a read
@@ -70,12 +74,16 @@ static int fl_start(void *ctx, int write, uint32_t lba, uint32_t n, void *buf)
     if (write)
         return -1;
     fl.result = -1;
+#if FL_NLOOPS                                   /* (a developer's build's loops: none, nothing read) */
     if (k < FL_NLOOPS && n == TP_PAGE_SECTORS && off % TP_PAGE_SECTORS == 0u) {
         uint32_t pg = off / TP_PAGE_SECTORS;
         if (pg < (FL_LOOPS[k].len + TP_PAGE - 1u) / TP_PAGE &&
             adpcm_page(FL_DATA + FL_LOOPS[k].off + pg * ADPCM_PAGE_BYTES, (int16_t *)buf) == 0)
             fl.result = 1;
     }
+#else
+    (void)k, (void)off, (void)n, (void)buf;
+#endif
     if (fl.result < 0)
         fl.errors++;
     fl.pages++;
@@ -92,9 +100,9 @@ static int fl_poll(void *ctx)
 }
 
 
-/* the rack: the tapes the decks take. The flash's loops; or, once a stick is mounted and its /LOOPS read, its
- * library's masters (stick.c: the WAVs in /LOOPS and its folders, played where they are), the flash's again when
- * the stick goes */
+/* the rack: the tapes the decks take. Once a stick is mounted, the library's masters put on it (stick.c: the WAVs
+ * chosen on SAVE's page, played where they are), in the order they came; empty at first, and again when the stick
+ * goes. A developer's build has its loops in the firmware on it while no stick is in */
 typedef struct {
     uint32_t len, rate;                         /* samples; samples a second (its label: rack_name) */
     uint32_t wl[2];                             /* its WAV's own loop, samples (wl[1] 0: none) */
@@ -102,7 +110,7 @@ typedef struct {
 } rack_t;
 static rack_t rack[RACK_MAX];
 static uint32_t rack_n;
-static uint8_t rack_stick;                      /* 1: the stick's library */
+static uint8_t rack_stick;                      /* 1: the stick's library's (a stick mounted) */
 
 static tp_tape_t rack_tape(uint32_t r)          /* the rack's tape r, where the engine's drive has it */
 {
@@ -119,11 +127,12 @@ static uint32_t rack_of(const tp_deck_t *d)     /* the rack's tape a deck plays 
     return TP_NONE;
 }
 
-static void rack_flash(void)                    /* the flash's loops */
+static void rack_flash(void)                    /* a developer's build's loops (none: the rack empty) */
 {
     uint32_t r;
     rack_n = FL_NLOOPS;
     rack_stick = 0;
+#if FL_NLOOPS
     for (r = 0; r < FL_NLOOPS; r++) {
         rack[r].len = FL_LOOPS[r].len;
         rack[r].rate = FL_LOOP_RATE;
@@ -131,6 +140,9 @@ static void rack_flash(void)                    /* the flash's loops */
         rack[r].wl[1] = FL_WAV_LOOP[r][1];
         rack[r].lba = (r + 1u) * FL_LBA_GAP;
     }
+#else
+    (void)r;
+#endif
 }
 
 #include "stick.c"                              /* the stick's library: its masters, their pages read (M2) */
@@ -305,8 +317,9 @@ static void wave_step(void)                     /* one page of the loop being re
     uint32_t r, len, i, n, at;
     const uint8_t *src;
     int32_t pred, idx;
-    if (rack_stick || (!wave.on && !wave_next()))
+    if (!FL_NLOOPS || rack_stick || (!wave.on && !wave_next()))
         return;
+#if FL_NLOOPS
     r = wave.of[wave.k];
     len = rack[r].len;
     at = wave.page * ADPCM_PAGE_SAMPLES;
@@ -319,6 +332,9 @@ static void wave_step(void)                     /* one page of the loop being re
         wave_end();
     else
         wave.page++;
+#else
+    (void)r, (void)len, (void)i, (void)n, (void)at, (void)src, (void)pred, (void)idx;
+#endif
 }
 
 /* EDIT's zoom: while START or END turns (and 2 s after), the waveform round it, a column 5 ms of the tape (WAVE_W of
@@ -370,6 +386,7 @@ static void zoom_read(uint32_t k, uint32_t at, uint32_t per)   /* WAVE_W columns
     if (end > len)
         end = len;
     zoom_begin();
+#if FL_NLOOPS
     for (pg = at / ADPCM_PAGE_SAMPLES; pg * ADPCM_PAGE_SAMPLES < end && zoom.col < WAVE_W; pg++) {
         const uint8_t *src = FL_DATA + FL_LOOPS[k].off + pg * ADPCM_PAGE_BYTES;
         uint32_t s0 = pg * ADPCM_PAGE_SAMPLES, n = len - s0 < ADPCM_PAGE_SAMPLES ? len - s0 : ADPCM_PAGE_SAMPLES;
@@ -385,6 +402,9 @@ static void zoom_read(uint32_t k, uint32_t at, uint32_t per)   /* WAVE_W columns
             zoom_add(zoom.pk, zoom.rm, per, s);
         }
     }
+#else
+    (void)pg, (void)i;
+#endif
     for (; zoom.col < WAVE_W; zoom.col++)       /* (past the tape's end: nothing) */
         zoom.pk[zoom.col] = zoom.rm[zoom.col] = 0;
     zoom.k = k;
@@ -492,17 +512,44 @@ static int zoom_view(uint32_t k, uint32_t m)    /* the zoom's view of tape k rou
 }
 
 /* a stick's reads past the engine's (stream_pump, the engine wanting no page): the page under way ended first, then
- * EDIT's zoom, then the waveforms */
+ * the library's preview (heard: before the rest), EDIT's zoom, then a dub being made and the waveforms in turn
+ * (either, the other wanting none) */
+static int pv_busy(void);                       /* (preview.c: the library's preview, its page under way) */
+static int pv_wants(void);                      /* (a slot of its ring empty) */
+static void pv_pump(void);
+static void pv_render(int32_t *lr, uint32_t n); /* (the render: it mixed in) */
+static void pv_tick(void);                      /* (main loop: the cursor's WAV played, the last one stopped) */
+static void pv_off(void);                       /* (no more) */
+static void pv_moved(void);                     /* (the cursor moved: the one playing stopped, the next once it rests) */
+static int dub_busy(void);                      /* (dub.c: a dub being made, its read or write under way) */
+static int dub_wants(void);                     /* (its next to begin) */
+static void dub_pump(void);
+static void dub_tick(void);                     /* (main loop: made, named; failed, its file deleted) */
+static void dub_gone(void);                     /* (the stick gone: given up) */
 static void side_pump(void)
 {
+    static uint8_t turn;
     if (!rack_stick)
         return;
-    if (wave.reading)
+    if (pv_busy())
+        pv_pump();
+    else if (wave.reading)
         wave_pump();
-    else if (zoom.reading || zoom.want)
+    else if (zoom.reading)
         zoom_pump();
-    else
+    else if (dub_busy())
+        dub_pump();
+    else if (pv_wants())
+        pv_pump();
+    else if (zoom.want)
+        zoom_pump();
+    else if (dub_wants() && (turn ^= 1u))
+        dub_pump();
+    else {
         wave_pump();
+        if (!wave.reading && dub_wants())
+            dub_pump();
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- the engine --- */
@@ -528,6 +575,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         return;
     }
     tp_render(&eng, 0, lr, n);
+    pv_render(lr, n);                           /* (the library's preview, if one plays: after the tapes and effects) */
     dg = (g - g_now) / (float)n;                /* MASTER ramped over the block: no step */
     for (i = 0; i < n; i++) {
         g_now += dg;
@@ -614,7 +662,10 @@ static struct {
     uint8_t mute[TP_DECKS];                     /* its level (and so its sends) at 0, the motor running on */
     uint8_t held[TP_DECKS];                     /* its live buttons held that act while held (bit i: button i+1) */
     int16_t speed[TP_DECKS];                    /* PRESET: hundredths, -200 .. 200 (below 0: backwards) */
-    uint8_t tape[TP_DECKS];                     /* the rack's tape each deck is set to (playing, or cued to come on) */
+    uint8_t tape[TP_DECKS];                     /* the rack's tape each deck is set to (playing, or cued to come on;
+                                                 * a deck with none: 0) */
+    uint8_t going;                              /* the decks being emptied (bit k): faded out, then their tape off */
+    uint32_t going_at[TP_DECKS];                /* (plat_ms: when) */
     uint32_t lstart[RACK_MAX], lend[RACK_MAX];  /* EDIT: each tape's loop, samples of it (the end's not in it) */
     uint8_t set[TP_DECKS][NS];                  /* % (PAN: 0 left, 50 the centre, 100 right; FILTER: 0 the low-pass
                                                  * closed, 50 none, 100 the high-pass at its highest) */
@@ -741,7 +792,8 @@ static void apply(void)                         /* the settings to the engine (m
         const uint8_t *s = st.set[k];
         p->speed = (float)st.speed[k] * 0.01f;
         p->motor = motor;
-        p->level = st.mute[k] ? 0.0f : (float)s[S_LEVEL] * 0.01f;   /* (the engine glides it) */
+        p->level = st.mute[k] || (st.going >> k & 1u) ? 0.0f : (float)s[S_LEVEL] * 0.01f;   /* (the engine glides
+                                                 * it) */
         p->pan = (float)s[S_PAN] * 0.01f;
         p->echo = (float)s[S_ECHO] * 0.01f;
         p->verb = (float)s[S_VERB] * 0.01f;
@@ -756,8 +808,10 @@ static void apply(void)                         /* the settings to the engine (m
         p->sat = (float)s[S_SAT] * 0.01f;
         p->drops = (float)s[S_DAMAGE] * 0.01f;
         p->play = st.play[k];
-        p->loop_start = st.lstart[st.tape[k]];  /* (the head outside it goes to it, through the splice's fade; a */
-        p->loop_end = st.lend[st.tape[k]];      /* change cued, the new tape's: the engine keeps the old's for now) */
+        if (!(st.going >> k & 1u)) {            /* (a deck being emptied keeps the loop it has) */
+            p->loop_start = st.lstart[st.tape[k]];   /* (the head outside it goes to it, through the splice's fade; */
+            p->loop_end = st.lend[st.tape[k]];  /* a change cued, the new tape's: the engine keeps the old's for now) */
+        }
         for (i = 0; i < NLIVE; i++)             /* its live buttons held (two at once: both act) */
             if (st.held[k] >> i & 1u) {
                 if (cfg.live[i] == LB_DRAG) {   /* toward a stop, at the drag's rate (a touch: a dip) */
@@ -786,17 +840,21 @@ static void apply(void)                         /* the settings to the engine (m
     eng.fx.flange_fdbk = (float)FXS(D_FFDBK) * 0.01f;
 }
 
-static void rack_loops(void)                    /* each tape's loop: its WAV's own (WAV LOOPS), or the whole tape */
+static void rack_loop(uint32_t r)                /* tape r's loop: its WAV's own (WAV LOOPS), or the whole tape */
+{
+    st.lstart[r] = 0;
+    st.lend[r] = r < rack_n ? rack[r].len : 0u;
+    if (r < rack_n && cfg.wav_loops && rack[r].wl[1] > rack[r].wl[0] && rack[r].wl[1] <= rack[r].len) {
+        st.lstart[r] = rack[r].wl[0];           /* (later: a session's first) */
+        st.lend[r] = rack[r].wl[1];
+    }
+}
+
+static void rack_loops(void)                    /* every tape's */
 {
     uint32_t r;
-    for (r = 0; r < RACK_MAX; r++) {
-        st.lstart[r] = 0;
-        st.lend[r] = r < rack_n ? rack[r].len : 0u;
-        if (r < rack_n && cfg.wav_loops && rack[r].wl[1] > rack[r].wl[0] && rack[r].wl[1] <= rack[r].len) {
-            st.lstart[r] = rack[r].wl[0];       /* (later: a session's first) */
-            st.lend[r] = rack[r].wl[1];
-        }
-    }
+    for (r = 0; r < RACK_MAX; r++)
+        rack_loop(r);
 }
 
 static void defaults(void)                      /* (after tp_fx_init: the effects' own defaults are read) */
@@ -985,6 +1043,7 @@ static void dbg_boot(void)
         dbg_save("the first start after a crash");
     }
 #endif
+#if FL_NLOOPS
     for (k = 0; k < FL_NLOOPS; k++) {
         char a[12];
         dbg_log("loop %u: \"%s\" from %s at %u.%03u s, %s s, %u pages", k + 1u, FL_LOOPS[k].name, FL_LOOPS[k].src,
@@ -997,6 +1056,9 @@ static void dbg_boot(void)
                     dbg_c2((int32_t)(FL_WAV_LOOP[k][1] * 100u / FL_LOOP_RATE), b));
         }
     }
+#else
+    (void)k;
+#endif
 }
 
 /* the platform's debug stats (fm1.toml debug_stats): the app's 7 bytes, once a second */
@@ -1071,11 +1133,16 @@ static struct {
     char msg[2][24];                            /* a short message in the top line for a moment */
     uint32_t msg_until;
     uint32_t btn;                               /* held at the last input */
-    uint32_t save_t;                            /* SAVE went down (0: not held, or its hold has acted) */
     uint32_t keys;                              /* held at the last input */
     uint32_t held_t[TP_DECKS][NLIVE];           /* a live button acting while held went down (for the log) */
     uint8_t cfg_on, cur, cfg_dirty, redraw_cfg; /* the settings page shown, its row, changed since it opened */
     uint8_t cfg_top;                            /* the row at the top of the page (it scrolls) */
+    uint8_t lib_on, redraw_lib;                 /* the library page shown (SAVE) */
+    uint16_t lib_cur, lib_top;                  /* its row; the row at its top */
+    uint8_t pop;                                /* a refusal shown over the page's last rows, till a control is used */
+    char pop_a[48];                             /* its first line: what was not done, and to which file */
+    const char *pop_why, *pop_hint;             /* why, and what to do (static strings) */
+    uint32_t dub_stop_t;                        /* OCT+ pressed while a dub is made (again within 2 s: stopped) */
     uint8_t shift;                              /* a SHIFT key held: PLAY, PRESET and the dials act on every tape */
     uint8_t knob_all;                           /* a dial turned with SHIFT: the log shows every tape's */
     uint8_t picking, pick, pick_deck;           /* SHIFT + SELECT turning: the rack's tape shown, on which deck */
@@ -1098,8 +1165,43 @@ static void wave_reset(void)                    /* the waveforms read again, for
     wave.news = 0xFFFFu;
 }
 
-/* the rack switched (the flash's loops, or the stick's library): each tape's loop its own again, and each deck onto
- * the new rack's tape of its number at once, playing on (a deck past them: its tape off) */
+/* deck k emptied (its tape off the rack, or the rack gone): a playing deck faded out first, its level to 0 (the engine
+ * glides it) and its tape off GOING_MS on (deck_tick); a paused one at once. Its motor stops: a tape put on it waits
+ * for PLAY */
+#define GOING_MS 30u
+static void deck_off(uint32_t k)
+{
+    st.going &= (uint8_t)~(1u << k);
+    tp_load(&eng, k, 0, 0);
+    st.play[k] = 0;
+    st.tape[k] = 0;
+}
+
+static void deck_empty(uint32_t k)
+{
+    if (!eng.deck[k].loaded || (st.going >> k & 1u))
+        return;
+    if (!st.play[k]) {
+        deck_off(k);
+        return;
+    }
+    st.going |= (uint8_t)(1u << k);
+    st.going_at[k] = plat_ms();
+}
+
+static void deck_tick(void)                     /* the decks being emptied: their tapes off, faded out */
+{
+    uint32_t k;
+    for (k = 0; k < TP_DECKS; k++)
+        if ((st.going >> k & 1u) && plat_ms() - st.going_at[k] >= GOING_MS) {
+            deck_off(k);
+            apply();
+            ui.redraw = 1;
+        }
+}
+
+/* the rack switched (a stick's library, empty; or, the stick gone, a developer's build's loops, or none): each tape's
+ * loop its own again, each deck onto the new rack's tape of its number at once, playing on, or emptied */
 static void rack_switch(void)
 {
     uint32_t k;
@@ -1108,11 +1210,11 @@ static void rack_switch(void)
     for (k = 0; k < TP_DECKS; k++) {
         if (k < rack_n) {
             tp_tape_t t = rack_tape(k);
+            st.going &= (uint8_t)~(1u << k);
             st.tape[k] = (uint8_t)k;
             tp_change(&eng, k, &t, TP_CHANGE_NOW, st.lstart[k], st.lend[k]);
         } else {
-            st.tape[k] = 0;
-            tp_load(&eng, k, 0, 0);
+            deck_empty(k);
         }
     }
     ui.picking = 0;
@@ -1120,71 +1222,256 @@ static void rack_switch(void)
     zoom.per = 0;
     zoom.want = zoom.reading = zoom.ready = 0;  /* (a page under way: sk_settle's, before) */
     apply();
-    ui.redraw = ui.redraw_head = ui.redraw_set = 1;
+    ui.redraw = ui.redraw_head = ui.redraw_set = ui.redraw_lib = 1;
 }
 
-/* the library: a stick's /LOOPS read (begun once it is mounted, or its test is done), a file a pass of the main loop
- * (lib_tick, from drv_tick); then its masters the rack, if it has any (the flash's loops kept, if not) */
-static uint8_t lib_reading;
+/* the library (stick.c): once a stick is mounted (STICK; on STICK + TEST, once its test ends) the rack is its, empty
+ * at first. SAVE's page lists the stick a folder at a time, from its top (lib_list; read a few ms a pass of the main
+ * loop: lib_tick), and a WAV chosen goes on the rack (rack_add), or, on it already, comes off (rack_remove); or a dub is
+ * made of it (dub.c). One refused says why, and what to do, till a control is used (lib_pop). When the stick goes, the
+ * rack is empty again (a developer's build: its loops) */
+static uint8_t lib_ready;                       /* a stick mounted, its library to list */
+static uint8_t lib_back_on;                     /* (the entry the cursor goes to once listed, its key: the folder come
+                                                 * out of, lib_up; a dub made) */
+static uint32_t lib_back;
+#define LIB_ROWS 10                             /* the page's rows shown at once (21 px, FONT_S) */
 static void drv_library(void);                  /* (drive.c: the USB PORT row told) */
 static uint32_t cat(char *d, uint32_t n, uint32_t max, const char *s);
 static uint32_t cat_u(char *d, uint32_t n, uint32_t max, uint32_t v);
+static void tape_word(char *t, uint32_t k);
+static void caps(char *d, const char *s, uint32_t max);
 
-static void lib_stick(void)
+/* the page's rows: ".." first (but at the top), then the folder's entries; none till it is listed (one that would not
+ * open: ".." alone) */
+static uint32_t lib_up_row(void) { return sl.at[0] != 0; }
+static uint32_t lib_rows(void)
 {
+    return sl.state == SL_DONE ? lib_up_row() + sl.n : sl.state == SL_FAILED ? lib_up_row() : 0u;
+}
+
+static void lib_listed(void)                    /* listed: the cursor on the entry wanted (lib_back), if it is there */
+{
+    uint32_t i;
+    for (i = 0; lib_back_on && i < sl.n; i++)
+        if (sk_key("", sl_name(i)) == lib_back) {
+            ui.lib_cur = (uint16_t)(lib_up_row() + i);
+            if (ui.lib_cur >= ui.lib_top + LIB_ROWS)
+                ui.lib_top = (uint16_t)(ui.lib_cur - LIB_ROWS + 1u);
+            break;
+        }
+    lib_back_on = 0;
+    ui.redraw_lib = ui.redraw_head = 1;
+}
+
+static void lib_list(const char *at)            /* the folder at (from the top) listed, the cursor at its top */
+{
+    int ok;
     sk_settle();
-    lib_reading = (uint8_t)sk_scan_begin();
-    if (!lib_reading) {
-        app_say("LIBRARY", "NO /LOOPS FOLDER");
-        drv_library();
+    ui.lib_cur = ui.lib_top = 0;
+    pv_moved();
+    ok = sk_list_begin(at);
+    (void)ok;                                   /* (one not opened: SL_FAILED, the page says so) */
+    ui.redraw_lib = ui.redraw_head = 1;
+}
+
+static void lib_tick(void)                      /* the listing: its next step (nothing under way on the stick) */
+{
+    if (sl.state != SL_READING)
+        return;
+    sk_settle();
+    if (sk_list_step())
+        lib_listed();
+}
+
+/* a refusal on the library page, over its last rows till a control is used: what was not done to file f (WAV's
+ * label, or another sound file's name), why, and what to do; the screen reader told at once */
+static void lib_pop(const char *what, const char *f, const char *why, const char *hint)
+{
+    char l[32];
+    uint32_t n;
+    if (sk_wav_name(f))
+        sk_label(l, f);
+    else {
+        for (n = 0; f[n] && n < sizeof l - 1u; n++)
+            l[n] = f[n];
+        l[n] = 0;
+    }
+    n = cat(ui.pop_a, 0, sizeof ui.pop_a, what);
+    n = cat(ui.pop_a, n, sizeof ui.pop_a, ": ");
+    cat(ui.pop_a, n, sizeof ui.pop_a, l);
+    ui.pop_why = why;
+    ui.pop_hint = hint ? hint : "";
+    ui.pop = 1;
+    if (ui.lib_cur >= ui.lib_top + LIB_ROWS - 3u)   /* (its row above the three) */
+        ui.lib_top = (uint16_t)(ui.lib_cur - LIB_ROWS + 4u);
+    ui.redraw_lib = 1;
+    dbg_log("library: %s (%s; %s)", ui.pop_a, why, ui.pop_hint);
+    if (ann_on()) {
+        char t[96];
+        n = cat(t, 0, sizeof t, ui.pop_a);
+        n = cat(t, n, sizeof t, ". ");
+        n = cat(t, n, sizeof t, why);
+        n = cat(t, n, sizeof t, ". ");
+        cat(t, n, sizeof t, ui.pop_hint);
+        ann_say(t, 0, ANN_NOW);
     }
 }
 
-static void lib_tick(void)
+static void lib_pop_off(void)                   /* a control used on the page: the refusal shown goes */
 {
+    if (ui.pop) {
+        ui.pop = 0;
+        ui.redraw_lib = 1;
+    }
+}
+
+static const char *lib_other(const char *f)    /* a sound file that is not a WAV chosen: what it is ("MP3, NOT A WAV") */
+{
+    static char t[24];
+    uint32_t n = 0, k;
+    while (f[n])
+        n++;
+    for (k = n; k && f[k - 1u] != '.'; k--)
+        ;
+    caps(t, f + k, 8u);
+    for (n = 0; t[n]; n++)
+        ;
+    cat(t, n, sizeof t, ", NOT A WAV");
+    return t;
+}
+
+/* WAV f in the folder at onto the rack, after the tapes on it (the decks as they are: SHIFT + SELECT puts it on one):
+ * 0, or why not */
+static const char *rack_put(const char *at, const char *f)
+{
+    const char *why;
+    uint32_t r = rack_n;
+    if (!rack_stick)
+        return "NO STICK";
+    sk_settle();
+    if ((why = sk_add(at, f)) != 0)
+        return why;
+    rack[r].len = sk.w[r].len;
+    rack[r].rate = sk.w[r].rate;
+    rack[r].wl[0] = sk.w[r].loop[0];
+    rack[r].wl[1] = sk.w[r].loop[1];
+    rack[r].lba = sk_lba(r);
+    rack_n++;
+    rack_loop(r);
+    wave.slot[r] = WV_NONE;
+    ui.redraw_lib = 1;
+    drv_library();
+    return 0;
+}
+
+static void rack_add(uint32_t i)                /* entry i of the folder listed (a WAV) onto the rack */
+{
+    const char *why = rack_put(sl.at, sl_name(i));
+    uint32_t n;
     char v[24];
-    uint32_t r, n;
-    if (!lib_reading || !sk_scan_step())
-        return;
-    lib_reading = 0;
-    if (!sk.n) {
-        app_say("LIBRARY", "NO WAVS IN /LOOPS");
-        drv_library();
+    if (why) {
+        lib_pop("NOT ADDED", sl_name(i), why, sk_hint);
         return;
     }
-    rack_n = sk.n;
-    rack_stick = 1;
-    for (r = 0; r < sk.n; r++) {
-        rack[r].len = sk.w[r].len;
-        rack[r].rate = sk.w[r].rate;
-        rack[r].wl[0] = sk.w[r].loop[0];
-        rack[r].wl[1] = sk.w[r].loop[1];
-        rack[r].lba = sk_lba(r);
+    n = cat(v, 0, sizeof v, "RACK ");
+    cat_u(v, n, sizeof v, rack_n);
+    app_say(v, sk.name[rack_n - 1u]);
+}
+
+/* the rack's tape r off it, unless a deck plays it (paused: that deck emptied); the tapes after it one place down */
+static void rack_remove(uint32_t r)
+{
+    uint32_t k, i;
+    char t[32];
+    if (!rack_stick || r >= rack_n)
+        return;
+    for (k = 0; k < TP_DECKS; k++) {
+        const tp_deck_t *d = &eng.deck[k];
+        if (d->loaded && st.play[k] && !(st.going >> k & 1u) &&
+            (rack_of(d) == r || (d->next_on != TP_CHANGE_NONE && st.tape[k] == r))) {
+            static char plays[16];
+            uint32_t n;
+            tape_word(plays, k);
+            for (n = 0; plays[n]; n++)
+                ;
+            cat(plays, n, sizeof plays, " PLAYS IT");
+            for (n = 0; n < sizeof t - 5u && sk.name[r][n]; n++)
+                t[n] = sk.name[r][n];
+            cat(t, n, sizeof t, ".wav");
+            lib_pop("NOT TAKEN OFF", t, plays, "PAUSE IT FIRST");
+            return;
+        }
     }
-    rack_switch();
-    dbg_log("library: %u master%s on the rack, the decks on the first", sk.n, sk.n == 1u ? "" : "s");
-    n = cat_u(v, 0, sizeof v, sk.n);
-    cat(v, n, sizeof v, sk.n == 1u ? " TAPE" : " TAPES");
-    app_say("LIBRARY", v);
+    sk_settle();                                /* (a page under way: ended, before the masters move) */
+    for (k = 0; k < TP_DECKS; k++) {
+        const tp_deck_t *d = &eng.deck[k];
+        if (d->loaded && (rack_of(d) == r || st.tape[k] == r))
+            deck_off(k);
+        else if (st.tape[k] > r)
+            st.tape[k]--;
+    }
+    if (wave.on && wave.of[wave.k] == r)        /* (its waveform being read: dropped) */
+        wave.on = wave.reading = 0;
+    for (i = 0; i < WAVE_SLOTS; i++)
+        if (wave.of[i] == r)
+            wave.of[i] = WV_NONE;
+        else if (wave.of[i] != WV_NONE && wave.of[i] > r)
+            wave.of[i]--;
+    for (i = r; i + 1u < rack_n; i++) {
+        rack[i] = rack[i + 1u];
+        st.lstart[i] = st.lstart[i + 1u];
+        st.lend[i] = st.lend[i + 1u];
+        wave.slot[i] = wave.slot[i + 1u];
+    }
+    wave.slot[rack_n - 1u] = WV_NONE;
+    for (i = 0; i < sizeof t - 1u && sk.name[r][i]; i++)
+        t[i] = sk.name[r][i];
+    t[i] = 0;
+    sk_remove(r);
+    rack_n--;
+    ui.picking = 0;
+    zoom.until = 0;
+    zoom.per = 0;
+    zoom.want = zoom.reading = zoom.ready = 0;
+    dbg_log("library: \"%s\" off the rack (%u left)", t, rack_n);
+    app_say("OFF THE RACK", t);
+    apply();
+    ui.redraw = ui.redraw_lib = ui.redraw_set = 1;
     drv_library();
 }
 
-static void lib_gone(void)                      /* the stick gone (or tested): the flash's loops the rack again */
+static void lib_stick(void)                     /* a stick mounted (or its test done): the rack its, empty; its top listed */
 {
-    if (lib_reading) {                          /* (its reading called off) */
-        sk_scan_stop();
-        lib_reading = 0;
-        dbg_log("library: its reading called off");
-    }
+    sk_settle();
+    sk_clear();
+    rack_n = 0;
+    rack_stick = 1;
+    rack_switch();
+    lib_ready = 1;
+    lib_back_on = 0;
+    lib_list("");
+    dbg_log("library: the stick's; the rack empty till its WAVs are chosen (SAVE)");
+}
+
+static void lib_gone(void)                      /* the stick gone (or tested): its tapes off the rack, the decks emptied */
+{
+    pv_off();
+    dub_gone();
+    sk_list_stop();
+    lib_ready = lib_back_on = ui.pop = 0;
+    ui.redraw_lib = ui.redraw_head = 1;
     if (!rack_stick)
         return;
-    sk_settle();                                /* (a waveform's page under way: ended) */
+    sk_settle();                                /* (a page under way: ended) */
+    sk_clear();
     rack_flash();
     rack_switch();
-    dbg_log("library: off the rack; the flash's loops on it again");
+    dbg_log("library: off the rack%s", rack_n ? "; the flash's loops on it again" : "");
 }
 
 #include "drive.c"                              /* the stick's probe: the settings page's USB PORT row (M1) */
+#include "dub.c"                                /* Make dub: a WAV copied onto a tape of /TAPES (M2) */
+#include "preview.c"                            /* the library's preview: PLAY on its page (M2) */
 
 #ifdef PLAT_HOST
 int app_expect(const char *what, int *got)      /* (app.h) */
@@ -1196,6 +1483,10 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             *got = (int)d->underruns;
         else if (!strcmp(what + 6, "stick"))
             *got = d->loaded && d->tape.lba / FL_LBA_GAP > RACK_MAX;
+        else if (!strcmp(what + 6, "loaded"))
+            *got = d->loaded;
+        else if (!strcmp(what + 6, "tape"))     /* (the rack's tape it plays, from 1; 0: none, or not the rack's) */
+            *got = rack_of(d) == TP_NONE ? 0 : (int)rack_of(d) + 1;
         else
             return 0;
         return 1;
@@ -1218,16 +1509,50 @@ int app_expect(const char *what, int *got)      /* (app.h) */
         *got = (int)wave.reads;
     else if (!strcmp(what, "wave_sel"))
         *got = wave.slot[st.tape[st.sel]] != WV_NONE && wave.done[wave.slot[st.tape[st.sel]]];
-    else if (!strcmp(what, "lib_reading"))
-        *got = lib_reading;
-    else if (!strcmp(what, "sk_dirs"))         /* (the library's folders, /LOOPS the first) */
-        *got = (int)sk.ndirs;
-    else if (!strcmp(what, "rack_sorted")) {    /* (the stick's rack by folder, then name) */
-        uint32_t r;
-        *got = 1;
-        for (r = 1; rack_stick && r < sk.n; r++)
-            if (sk_before(r, r - 1u))
+    else if (!strcmp(what, "lib_on"))
+        *got = ui.lib_on;
+    else if (!strcmp(what, "lib_state"))        /* (the listing: 0 none, 1 reading, 2 done, 3 not opened) */
+        *got = sl.state;
+    else if (!strcmp(what, "lib_rows"))         /* (the page's rows: "..", the folders, the WAVs) */
+        *got = (int)lib_rows();
+    else if (!strcmp(what, "lib_cur"))
+        *got = ui.lib_cur;
+    else if (!strcmp(what, "lib_pop"))         /* (a refusal shown on the page) */
+        *got = ui.pop;
+    else if (!strcmp(what, "pv_on"))           /* (the preview: on; one playing; pages read; frames held) */
+        *got = pv.on;
+    else if (!strcmp(what, "pv_play"))
+        *got = pv.play && !pv.stop;
+    else if (!strcmp(what, "pv_pages"))
+        *got = (int)pv.read_n;
+    else if (!strcmp(what, "pv_under"))
+        *got = (int)pv.under;
+    else if (!strcmp(what, "sk_pool"))          /* (the maps' words) */
+        *got = (int)sk.pool_n;
+    else if (!strcmp(what, "dub_state"))        /* (0 none, 1 asking, 2 being made, 3 to be named, 4 failed) */
+        *got = dub.state;
+    else if (!strcmp(what, "dub_made"))         /* (dubs made, failed or stopped) */
+        *got = (int)dub.made_n;
+    else if (!strcmp(what, "dub_failed"))
+        *got = (int)dub.failed_n;
+    else if (!strcmp(what, "dub_pct"))
+        *got = dub_making() ? (int)dub_pct() : -1;
+    else if (!strcmp(what, "dub_sh"))           /* (its speed: the rate halved so many times) */
+        *got = dub.sh;
+    else if (!strcmp(what, "rack_ok")) {        /* (the rack and the masters agree: their maps one after another, each
+                                                 * its own length; ids apart; each tape where its id says) */
+        uint32_t r, q;
+        *got = !rack_stick || rack_n == sk.n;
+        for (r = 0; rack_stick && r < sk.n; r++) {
+            uint32_t end = r + 1u < sk.n ? sk.mo[r + 1u] : sk.pool_n;
+            if (sk.pool[sk.mo[r]] != end - sk.mo[r] || rack[r].lba != sk_lba(r) || rack[r].len != sk.w[r].len)
                 *got = 0;
+            for (q = 0; q < r; q++)
+                if (sk.id[q] == sk.id[r])
+                    *got = 0;
+        }
+        if (rack_stick && sk.n && sk.mo[0] != 0u)
+            *got = 0;
     } else if (!strcmp(what, "zoom_views"))     /* (a stick's zoomed views read; their columns wrong) */
         *got = (int)zoom.views;
     else if (!strcmp(what, "zoom_bad"))
@@ -1519,8 +1844,9 @@ static void change_tape(uint32_t k, uint32_t r)
     const tp_deck_t *d = &eng.deck[k];
     uint32_t on = rack_of(d);                   /* the tape the engine plays */
     int when = cfg.change && st.play[k] && d->loaded ? TP_CHANGE_LOOP : TP_CHANGE_NOW;
-    if (r >= rack_n || (r == st.tape[k] && d->loaded && (on == r || d->next_on)))
+    if (r >= rack_n || (r == st.tape[k] && d->loaded && (on == r || d->next_on) && !(st.going >> k & 1u)))
         return;
+    st.going &= (uint8_t)~(1u << k);            /* (being emptied: it takes this one instead) */
     st.tape[k] = (uint8_t)r;
     if (r == on) {
         tp_change(&eng, k, 0, 0, st.lstart[r], st.lend[r]);
@@ -1544,18 +1870,19 @@ static void pick_turn(int32_t e)
 {
     char t[8], s[24];
     uint32_t n = 0;
+    int32_t from = ui.pick;
     if (!rack_n) {
-        app_say("NO TAPES", "");
+        app_say("RACK EMPTY", "SAVE: THE LIBRARY");
         return;
     }
     if (ui.picking && ui.pick_deck != st.sel)   /* (another deck selected mid-turn: the first one's goes) */
         change_tape(ui.pick_deck, ui.pick);
     if (!ui.picking || ui.pick_deck != st.sel) {
         ui.pick_deck = st.sel;
-        ui.pick = st.tape[st.sel];
-        ui.picking = 1;
+        ui.picking = 1;                         /* (an empty deck: from before the rack's first, or after its last) */
+        from = eng.deck[st.sel].loaded ? (int32_t)st.tape[st.sel] : e > 0 ? -1 : (int32_t)rack_n;
     }
-    ui.pick = (uint8_t)clamp((int32_t)ui.pick + e, 0, (int32_t)rack_n - 1);
+    ui.pick = (uint8_t)clamp(from + e, 0, (int32_t)rack_n - 1);
     ui.pick_at = plat_ms();
     n = cat_u(s, n, sizeof s, ui.pick + 1u);
     n = cat(s, n, sizeof s, "/");
@@ -1632,12 +1959,15 @@ enum { ST_LIVE1, ST_LIVE2, ST_LIVE3, ST_DRAG, ST_MOTOR, ST_STEP, ST_WAVLOOPS, ST
        NST };
 #define CFG_ROWS 5                              /* the rows the page shows at once */
 
+static void lib_open(int on);
+
 static void settings_open(int on)
 {
     if (!on == !ui.cfg_on)
         return;
     ui.cfg_on = (uint8_t)(on != 0);
     if (on) {
+        lib_open(0);
         knob_flush();
         app_say("SETTINGS", "");
     } else if (ui.cfg_dirty) {                  /* (the store's erase is sliced: the sound plays on) */
@@ -1690,6 +2020,193 @@ static void cfg_turn(int32_t e)                 /* the row's setting, a detent a
     ui.cfg_dirty = ui.redraw_cfg = 1;
 }
 
+/* the library page (SAVE), in place of the tapes: the folder listed, a row an entry (".." first, but at the stick's
+ * top; then its folders, then its WAVs and its other sound files (dim, their extension shown: they do not play), each
+ * by name; a WAV on the rack marked with its place). It opens on the stick's top, and then where it was left. A WAV is
+ * read only when it is chosen: one refused (or a sound file not a WAV) says why and what to do over the last three
+ * rows, till a control is used (lib_pop). SELECT picks a row; SEL goes into a folder, or puts a WAV on the rack, or takes it off; OCT- goes
+ * up a folder; OCT+ makes a dub of a WAV (dub.c: it asks the speed first, SELECT; SEL makes it, OCT- does not; while
+ * one is made, OCT+ twice stops it). SAVE again, GLO or a page's button closes it. PLAY, PRESET, SHIFT + SELECT and
+ * the keys work on as ever */
+static void lib_open(int on)
+{
+    if (!on == !ui.lib_on)
+        return;
+    ui.lib_on = (uint8_t)(on != 0);
+    ui.pop = 0;
+    if (dub.state == DB_ASK)                    /* (the page closed: no dub) */
+        dub.state = DB_NONE;
+    if (!on)                                    /* (nor a preview) */
+        pv_off();
+    if (on) {
+        settings_open(0);
+        knob_flush();
+        if (lib_ready && sl.state == SL_NONE)
+            lib_list(sl.at);
+        dbg_log("library: open%s", lib_ready ? "" : " (no stick)");
+    }
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    ui.redraw = ui.redraw_head = ui.redraw_set = ui.redraw_lib = 1;
+}
+
+static void lib_turn(int32_t e)                 /* SELECT: the row (the page scrolls); asking a dub's speed, the speed */
+{
+    uint32_t n = lib_rows();
+    lib_pop_off();
+    if (dub.state == DB_ASK) {
+        dub_speed(e);
+        ui.redraw_lib = 1;
+        return;
+    }
+    if (!n)
+        return;
+    if ((uint32_t)clamp((int32_t)ui.lib_cur + e, 0, (int32_t)n - 1) != ui.lib_cur)
+        pv_moved();                             /* (a preview: the next once the cursor rests) */
+    ui.lib_cur = (uint16_t)clamp((int32_t)ui.lib_cur + e, 0, (int32_t)n - 1);
+    if (ui.lib_cur < ui.lib_top)
+        ui.lib_top = ui.lib_cur;
+    else if (ui.lib_cur >= ui.lib_top + LIB_ROWS)
+        ui.lib_top = (uint16_t)(ui.lib_cur - LIB_ROWS + 1u);
+    ui.redraw_lib = 1;
+}
+
+static void lib_up(void)                        /* OCT- (or ".."): the folder this one is in; asking a dub's speed, no dub */
+{
+    char a[SK_AT];
+    uint32_t i, cut = 0;
+    lib_pop_off();
+    if (dub.state == DB_ASK) {
+        dub.state = DB_NONE;
+        ui.redraw_lib = 1;
+        return;
+    }
+    if (!lib_ready || !sl.at[0])
+        return;
+    for (i = 0; sl.at[i]; i++)
+        if (sl.at[i] == '/')
+            cut = i;
+    lib_back = sk_key("", sl.at + (cut ? cut + 1u : 0u));
+    lib_back_on = 1;
+    for (i = 0; i < cut; i++)
+        a[i] = sl.at[i];
+    a[i] = 0;
+    lib_list(a);
+}
+
+/* the cursor's row played (preview.c: PLAY pressed on the page, or the cursor come to rest): a WAV from its start; a
+ * WAV that will not play, or another sound file, says why (lib_pop); a folder, nothing */
+static void lib_preview(void)
+{
+    uint32_t up = lib_up_row(), i;
+    const char *f, *why;
+    if (!ui.lib_on || !lib_ready || sl.state != SL_DONE || dub.state == DB_ASK || ui.lib_cur < up ||
+        ui.lib_cur - up >= sl.n)
+        return;
+    i = ui.lib_cur - up;
+    if (sl_dir(i))
+        return;
+    f = sl_name(i);
+    if (sl_other(i))
+        lib_pop("NOT PLAYED", f, lib_other(f), "CONVERT IT TO A PCM WAV");
+    else if ((why = pv_begin(sl.at, f)) != 0)
+        lib_pop("NOT PLAYED", f, why, sk_hint);
+}
+
+/* PLAY on the library page: the WAV under the cursor heard, and each one the cursor rests on after it; again, no more */
+static void lib_play(void)
+{
+    lib_pop_off();
+    if (pv.on)
+        pv_off();
+    else {
+        pv.on = pv.now = 1;
+        dbg_log("library: preview on");
+    }
+    ui.redraw_lib = 1;
+}
+
+static void lib_choose(void)                    /* SEL: into the folder, or the WAV onto the rack or off it; asking a dub's
+                                                 * speed, the dub made */
+{
+    uint32_t up = lib_up_row(), i, n = 0;
+    const char *f;
+    int r;
+    char a[SK_AT];
+    lib_pop_off();
+    if (dub.state == DB_ASK) {
+        dub_begin();
+        ui.redraw_lib = 1;
+        return;
+    }
+    if (ui.lib_cur >= lib_rows())
+        return;
+    if (up && ui.lib_cur == 0u) {
+        lib_up();
+        return;
+    }
+    i = ui.lib_cur - up;
+    f = sl_name(i);
+    if (sl_other(i)) {                          /* (a sound file not a WAV: listed so that this says so) */
+        lib_pop("NOT ADDED", f, lib_other(f), "CONVERT IT TO A PCM WAV");
+        return;
+    }
+    if (!sl_dir(i)) {
+        r = sk_find(sk_key(sl.at, f));
+        if (r >= 0)
+            rack_remove((uint32_t)r);
+        else
+            rack_add(i);
+        return;
+    }
+    while (sl.at[n] && n < SK_AT - 1u)
+        a[n] = sl.at[n], n++;
+    if (n)
+        a[n++] = '/';
+    while (*f && n < SK_AT - 1u)
+        a[n++] = *f++;
+    a[n] = 0;
+    if (*f) {
+        lib_pop("NOT OPENED", sl_name(i), "ITS PATH TOO LONG", "MOVE IT UP A FOLDER OR TWO");
+        return;
+    }
+    lib_list(a);
+}
+
+static void lib_dub(void)                       /* OCT+: a dub of the WAV the cursor is on (its speed asked first); asking,
+                                                 * no dub; a dub being made, stopped (pressed twice) */
+{
+    uint32_t up = lib_up_row(), i;
+    lib_pop_off();
+    if (dub_making()) {
+        if (ui.dub_stop_t && plat_ms() - ui.dub_stop_t < 2000u) {
+            ui.dub_stop_t = 0;
+            dub_fail(DUB_STOPPED);
+        } else {
+            ui.dub_stop_t = plat_ms() | 1u;
+            app_say("OCT+ AGAIN", "STOPS THE DUB");
+        }
+        return;
+    }
+    ui.redraw_lib = 1;
+    if (dub.state == DB_ASK) {
+        dub.state = DB_NONE;
+        return;
+    }
+    if (!lib_ready || ui.lib_cur >= lib_rows() || (up && ui.lib_cur == 0u))
+        return;
+    i = ui.lib_cur - up;
+    if (sl_dir(i)) {
+        app_say("DUB", "OF A WAV, NOT A FOLDER");
+        return;
+    }
+    if (sl_other(i)) {
+        lib_pop("NO DUB", sl_name(i), lib_other(sl_name(i)), "CONVERT IT TO A PCM WAV");
+        return;
+    }
+    if (dub_ask(sl.at, sl_name(i)) && ui.lib_cur >= ui.lib_top + LIB_ROWS - 2u)
+        ui.lib_top = (uint16_t)(ui.lib_cur - LIB_ROWS + 3u);   /* (the row above the two that ask) */
+}
+
 /* the keys: SHIFT the lowest and the highest (F3 and G5, either one), both at the mid light, both lit while either
  * is held; then five keys a tape, its three live buttons (cfg.live: PLAY, DRAG and MUTE at first) on the first, third
  * and fifth, the two between selecting it. Left to right they are tapes 1, 3, 2, 4: each half of the keyboard a
@@ -1735,6 +2252,9 @@ static int input(void)                          /* 1: a control was touched (a p
             ui.cfg_top = (uint8_t)(ui.cur - CFG_ROWS + 1u);
         ui.redraw_cfg = 1;
         act = 1;
+    } else if (e != 0 && ui.lib_on && !shift) { /* SELECT: the library page's row */
+        lib_turn(e);
+        act = 1;
     } else if (e != 0 && shift) {               /* SHIFT + SELECT: the selected deck's tape, through the rack */
         pick_turn(e);
         act = 1;
@@ -1744,9 +2264,12 @@ static int input(void)                          /* 1: a control was touched (a p
     }
     k = st.sel;
     if (pressed >> B_PLAY & 1u) {               /* PLAY: the selected tape plays or pauses; SHIFT: every tape plays
-                                                 * (none was playing) or pauses (some were) */
+                                                 * (none was playing) or pauses (some were); the library page: its
+                                                 * preview (the cursor's WAV heard), on or off */
         if (shift)
             all_play(playing() == 0u);
+        else if (ui.lib_on)
+            lib_play();
         else
             tape_play(k, !st.play[k]);
     }
@@ -1783,9 +2306,16 @@ static int input(void)                          /* 1: a control was touched (a p
     }
     if (pressed >> B_GLO & 1u)                  /* GLO: the settings page, or back */
         settings_open(!ui.cfg_on);
+    if (ui.lib_on && (pressed >> B_SEL & 1u))   /* the library page: SEL chooses, OCT- goes up a folder, OCT+ a dub */
+        lib_choose();
+    if (ui.lib_on && (pressed >> B_OCTDN & 1u))
+        lib_up();
+    if (ui.lib_on && (pressed >> B_OCTUP & 1u))
+        lib_dub();
     for (k = 0; k < NPAGES; k++)                /* a page's button: its options under the tapes, for K1-K4 */
         if (pressed >> PAGE_BTN[k] & 1u) {
-            settings_open(0);                   /* (the settings page closes on any page's button) */
+            settings_open(0);                   /* (the settings and library pages close on any page's button) */
+            lib_open(0);
             if (st.page != k) {
                 knob_flush();
                 st.page = (uint8_t)k;
@@ -1794,7 +2324,7 @@ static int input(void)                          /* 1: a control was touched (a p
                 ui.redraw = ui.redraw_head = ui.redraw_set = 1;   /* (EDIT: the waveform in the cassettes' place) */
             }
         }
-    if ((e = plat_enc(EN_ALGO)) != 0 && ui.cfg_on) {   /* (the settings page: nothing; its row is SELECT's) */
+    if ((e = plat_enc(EN_ALGO)) != 0 && (ui.cfg_on || ui.lib_on)) {   /* (the settings and library pages: nothing) */
         act = 1;
     } else if (e != 0) {                        /* ALGO: the page's next set of four, or the one before */
         uint32_t b = (uint32_t)clamp((int32_t)st.bank[st.page] + e, 0, PAGE_SETS[st.page] - 1);
@@ -1811,23 +2341,15 @@ static int input(void)                          /* 1: a control was touched (a p
         if ((e = plat_enc((int)(EN_K1 + k))) != 0) {
             if (ui.cfg_on)                      /* on the settings page, any of them turns its row's */
                 cfg_turn(e);
-            else
+            else if (!ui.lib_on)                /* (the library page: nothing, its settings not shown) */
                 knob_turn(k, e);
             act = 1;
         }
-    if (pressed >> B_SAVE & 1u)
-        ui.save_t = plat_ms() | 1u;
-    if (ui.save_t) {
-        if (btn >> B_SAVE & 1u) {
-            if (plat_ms() - ui.save_t >= 1000u) {
-                ui.save_t = 0;
-                app_say("LOG", dbg_save("SAVE held") ? "NOT SAVED" : "SAVED");
-            }
-        } else {
-            ui.save_t = 0;
-            app_say("HOLD SAVE", "TO SAVE THE LOG");
-        }
-    }
+    if ((pressed >> B_SAVE & 1u) && shift)      /* SHIFT + SAVE: the debug log saved to the flash */
+        app_say("LOG", dbg_save("SHIFT + SAVE") ? "NOT SAVED" : "SAVED");
+    else if (pressed >> B_SAVE & 1u)            /* SAVE: the library page, or back, at once (a hold that saved the log,
+                                                 * which a press waiting for the page made by mistake, is gone) */
+        lib_open(!ui.lib_on);
     ui.btn = btn;
     {                                           /* the page's button lit, the other pages' dim; PLAY green while the
                                                  * selected tape plays (SHIFT: while any does); the keys as above
@@ -1836,9 +2358,11 @@ static int input(void)                          /* 1: a control was touched (a p
                  mid = shift ? 0u : sk, off = plat_ms() / 250u & 1u ? 0u : ~0u;
         for (k = 0; k < NPAGES; k++)
             use |= 1u << PAGE_BTN[k];
-        lit = (btn & use) | 1u << (ui.cfg_on ? B_GLO : PAGE_BTN[st.page]);
-        if (shift ? playing() != 0u : st.play[st.sel] && eng.deck[st.sel].loaded)
-            lit |= LED_PLAY_GREEN;
+        if (ui.lib_on)                          /* (the library page's own: SEL, OCT-, OCT+) */
+            use |= 1u << B_SEL | 1u << B_OCTDN | 1u << B_OCTUP;
+        lit = (btn & use) | 1u << (ui.cfg_on ? B_GLO : ui.lib_on ? B_SAVE : PAGE_BTN[st.page]);
+        if (ui.lib_on && !shift ? pv.on != 0u : shift ? playing() != 0u : st.play[st.sel] && eng.deck[st.sel].loaded)
+            lit |= LED_PLAY_GREEN;              /* (the library page: while its preview is on) */
         for (k = 0; k < TP_DECKS; k++) {        /* a tape's three: the selected tape's lit, the others' at the mid
                                                  * light; an engaged one a step down in the flash's off half (lit to
                                                  * the mid light, the mid light to dark) */
@@ -2006,22 +2530,27 @@ static void tri(int32_t x, int32_t y, int left, uint16_t c)   /* a play arrow, 9
     }
 }
 
-static void name_text(char *d, const char *s, int32_t w)   /* s in capitals, cut to fit w pixels (".." at a cut) */
-{
+static void name_fit(char *d, const char *s, int32_t w, const felucca_font_t *f, uint32_t max)
+{                                               /* s in capitals (max of it), cut to fit w pixels in f (".." at a cut) */
     uint32_t n;
-    caps(d, s, 31u);
+    caps(d, s, max);
     for (n = 0; d[n]; n++)
         ;
-    if (text_w(&FONT_T, d) <= w)
+    if (text_w(f, d) <= w)
         return;
     while (n > 1u) {
         d[--n] = 0;
         d[n - 1u] = '.';
         if (n >= 2u)
             d[n - 2u] = '.';
-        if (text_w(&FONT_T, d) <= w)
+        if (text_w(f, d) <= w)
             return;
     }
+}
+
+static void name_text(char *d, const char *s, int32_t w)   /* (a tape's name, in FONT_T) */
+{
+    name_fit(d, s, w, &FONT_T, 31u);
 }
 
 /* a tape's state line (under its cassette, and under EDIT's waveform), at x .. xr, yb its top: an arrow (backwards: to
@@ -2077,12 +2606,12 @@ static void draw_deck(uint32_t k)
     }
     {                                           /* the name, on black where the packs run under it */
         int32_t w, x;
-        name_text(t, d->loaded ? rack_name(ui.picking && k == ui.pick_deck ? ui.pick : st.tape[k]) : "NO TAPE",
-                  96);                          /* (SHIFT + SELECT turning: the tape it would change to) */
+        int pick = ui.picking && k == ui.pick_deck;   /* (SHIFT + SELECT turning: the tape it would change to) */
+        name_text(t, d->loaded || pick ? rack_name(pick ? ui.pick : st.tape[k]) : "NO TAPE", 96);
         w = text_w(&FONT_T, t);
         x = x0 + 54 - w / 2;
         cv_rect(x - 2, y0 + 2, w + 4, 9, C_BLACK);
-        cv_text(x, y0 + 1, &FONT_T, t, d->loaded ? txt : C_LABEL);
+        cv_text(x, y0 + 1, &FONT_T, t, d->loaded || pick ? txt : C_LABEL);
     }
     state_line(k, 6, 114, 69, txt);           /* under it */
     cv_blit((k & 1u) * CELL_W, HEAD_H + (k >> 1) * CELL_H);
@@ -2199,6 +2728,8 @@ static void draw_head(void)
         x = cv_text(x + 6, 1, &FONT_T, ui.msg[1], C_SEL);
     } else if (ui.cfg_on) {
         x = cv_text(x, 1, &FONT_T, "SETTINGS", C_SEL);
+    } else if (ui.lib_on) {
+        x = cv_text(x, 1, &FONT_T, "LIBRARY", C_SEL);
     } else if (ui.shift) {
         x = cv_text(x, 1, &FONT_T, "SHIFT: ALL TAPES", C_SEL);
     } else {                                    /* the tape; the page's set, when it has more than one (it stays) */
@@ -2206,6 +2737,22 @@ static void draw_head(void)
         x = cv_text(x, 1, &FONT_T, t, C_LABEL);
         if (PAGE_SETS[st.page] > 1u)
             x = cv_text(x + 8, 1, &FONT_T, SET_NAME[st.page][st.bank[st.page]], C_SEL);
+    }
+    if (ui.lib_on) {                            /* the library page: the folder listed, on the right (its start cut
+                                                 * off to fit) */
+        char p[SK_AT + 8u], q[sizeof p];
+        uint32_t n = cat(q, 0, sizeof q, "/"), i = 0;
+        if (lib_ready)
+            cat(q, n, sizeof q, sl.at);
+        caps(p, q, sizeof p - 1u);
+        while (p[i] && text_w(&FONT_T, p + i) > 234 - (x + 8))
+            i++;
+        if (i && p[i] && p[i + 1u])             /* (".." where it is cut) */
+            p[i] = p[i + 1u] = '.';
+        if (p[i])
+            cv_text(234 - text_w(&FONT_T, p + i), 1, &FONT_T, p + i, C_LABEL);
+        cv_blit(0, 0);
+        return;
     }
     if (ui.cfg_on) {                            /* the settings page: how to use it, on the right */
         static const char HINT[] = "SELECT: CHOOSE  K1: CHANGE";
@@ -2307,6 +2854,170 @@ static void draw_cfg(void)
     {
         static const char FOOT[] = "GLO: BACK TO THE TAPES";
         cv_text((240 - text_w(&FONT_T, FOOT)) / 2, 1, &FONT_T, FOOT, C_LABEL);
+    }
+    cv_blit(0, (uint32_t)(y0 + rows_h));
+}
+
+/* the library page: a row each (240 x 21, a canvas; FONT_S, the screen's other text being FONT_T's), the chosen one's in the accent with a bar beside it: "..", the
+ * folders (their names and "/"), the WAVs (their names; one on the rack, its place on the right; the one a dub is
+ * being made of, how far it is); a scroll bar on the right; a line at the foot. No stick, or no listing: what there
+ * is, in the middle. Asking a dub's speed: the last two rows its master and the speed (its rate, its file's size) */
+#define LIB_H 21
+#define LIB_Y 3                                 /* (the text's top in its row) */
+static uint32_t lib_size(char *t, uint32_t n, uint32_t max, uint32_t b)   /* "2.6 MB", "740 KB": the new length */
+{
+    if (b < 1000000u) {
+        n = cat_u(t, n, max, (b + 999u) / 1000u);
+        return cat(t, n, max, " KB");
+    }
+    n = cat_u(t, n, max, b / 1000000u);
+    n = cat(t, n, max, ".");
+    n = cat_u(t, n, max, b / 100000u % 10u);
+    return cat(t, n, max, " MB");
+}
+
+static void draw_lib(void)
+{
+    const int32_t y0 = HEAD_H + 2, rows_h = LIB_H * LIB_ROWS;
+    uint32_t s, n = lib_rows(), up = lib_up_row(), ask = dub.state == DB_ASK;
+    const char *say = 0, *hint = "";
+    char h[32];
+    int tapes = !sk_cmp(sl.at, "TAPES");
+    if (!drv.on) {
+        say = "NO STICK";
+        hint = "GLO: USB PORT TO STICK";
+    } else if (!drv.mounted) {
+        say = "LOOKING FOR A STICK";
+        caps(h, drv.status, sizeof h - 1u);
+        hint = h;
+    } else if (!lib_ready) {
+        say = "TESTING THE STICK";
+        hint = "ITS LIBRARY AFTER";
+    } else if (sl.state == SL_FAILED || (sl.state == SL_DONE && !sl.n)) {
+        int failed = sl.state == SL_FAILED, top = !sl.at[0];
+        say = tapes ? "NO TAPES YET" : top ? failed ? "THE STICK NOT READ" : "NO WAVS ON THE STICK" :
+              failed ? "FOLDER NOT OPENED" : "NO WAVS HERE";
+        hint = tapes ? "OCT+ ON A WAV MAKES A DUB" : top ? failed ? "PULL IT OUT AND PUT IT BACK" :
+               "PUT YOUR WAVS ON IT ON A COMPUTER" : "OCT-: UP";
+    } else if (sl.state != SL_DONE) {
+        say = "READING";
+    }
+    for (s = 0; s < LIB_ROWS; s++) {
+        uint32_t i = ui.lib_top + s;
+        cv_begin(240, LIB_H, C_BLACK);
+        if (ui.pop && !ask && s >= LIB_ROWS - 3u) {   /* a refusal: what, to which file; why; what to do */
+            char t[48];
+            if (s == LIB_ROWS - 3u) {
+                name_fit(t, ui.pop_a, 220, &FONT_S, sizeof t - 1u);
+                cv_rect(4, 0, 232, 1, C_OUTLINE);
+                cv_text(14, LIB_Y, &FONT_S, t, C_TEXT);
+            } else {
+                name_fit(t, s == LIB_ROWS - 2u ? ui.pop_why : ui.pop_hint, 220, &FONT_S, sizeof t - 1u);
+                if (s == LIB_ROWS - 2u)
+                    cv_rect(4, LIB_Y + 1, 3, 13, C_WARN);
+                cv_text(14, LIB_Y, &FONT_S, t, s == LIB_ROWS - 2u ? C_WARN : C_LABEL);
+            }
+        } else if (ask && s >= LIB_ROWS - 2u) { /* the dub asked for: its master; the speed, its rate and size */
+            char t[48];
+            uint32_t k;
+            if (s == LIB_ROWS - 2u) {
+                k = cat(t, 0, sizeof t, "DUB OF ");
+                caps(t + k, dub.label, sizeof t - 1u - k);
+                name_fit(t, t, 220, &FONT_S, sizeof t - 1u);
+                cv_rect(4, 0, 232, 1, C_OUTLINE);
+                cv_text(14, LIB_Y, &FONT_S, t, C_TEXT);
+            } else {
+                k = cat(t, 0, sizeof t, dub.sh ? "< " : "  ");
+                k = cat(t, k, sizeof t, DUB_IPS[dub.sh]);
+                k = cat(t, k, sizeof t, "  ");
+                k = cat_u(t, k, sizeof t, sk.w[SK_SRC].rate >> dub.sh);
+                k = cat(t, k, sizeof t, " HZ  ");
+                k = lib_size(t, k, sizeof t, dub_size(dub.sh));
+                if (dub.sh < dub.sh_max)
+                    cat(t, k, sizeof t, " >");
+                cv_rect(4, LIB_Y + 1, 3, 13, C_SEL);
+                cv_text(14, LIB_Y, &FONT_S, t, C_SEL);
+            }
+        } else if (say && s == LIB_ROWS / 2u - 1u)
+            cv_text((240 - text_w(&FONT_S, say)) / 2, LIB_Y, &FONT_S, say, C_TEXT);
+        else if (say && s == LIB_ROWS / 2u)
+            cv_text((240 - text_w(&FONT_S, hint)) / 2, LIB_Y, &FONT_S, hint, C_LABEL);
+        else if (i < n && (!say || lib_ready)) {
+            char t[48], m[12] = "";
+            uint32_t k = 0, len;
+            int on = i == ui.lib_cur, dir = 1, other = 0;
+            const char *f = "..";
+            int32_t right = 232;
+            if (!(up && i == 0u)) {
+                uint32_t e = i - up, key;
+                int r;
+                f = sl_name(e);
+                dir = sl_dir(e);
+                other = sl_other(e);
+                key = dir || other ? 0u : sk_key(sl.at, f);
+                if (key && dub_making() && key == dub.key) {   /* a dub being made of it: how far */
+                    k = cat(m, 0, sizeof m, "DUB ");
+                    k = cat_u(m, k, sizeof m, dub.shown);
+                    cat(m, k, sizeof m, "%");
+                } else if (key && key == pv.key) {   /* heard (the preview) */
+                    cat(m, 0, sizeof m, "PLAYING");
+                } else if (key && (r = sk_find(key)) >= 0) {   /* on the rack: its place */
+                    k = cat(m, 0, sizeof m, "RACK ");
+                    cat_u(m, k, sizeof m, (uint32_t)r + 1u);
+                }
+            }
+            for (len = 0; f[len]; len++)
+                ;
+            if (!dir && !other && len > 4u)
+                len -= 4u;                      /* (".wav"; another sound file keeps its own, MP3 or AIFF) */
+            for (k = 0; k < len && k < sizeof t - 3u; k++)
+                t[k] = f[k];
+            if (dir && !(up && i == 0u))
+                t[k++] = '/';
+            t[k] = 0;
+            caps(t, t, sizeof t - 1u);
+            if (m[0]) {
+                right = 232 - text_w(&FONT_S, m);
+                cv_text(right, LIB_Y, &FONT_S, m, C_SEL);
+                right -= 8;
+            }
+            while (k > 2u && text_w(&FONT_S, t) > right - 14) {   /* cut to fit (".." at the cut) */
+                t[--k] = 0;
+                t[k - 1u] = t[k - 2u] = '.';
+            }
+            if (on)
+                cv_rect(4, LIB_Y + 1, 3, 13, ask ? C_OUTLINE : C_SEL);
+            cv_text(14, LIB_Y, &FONT_S, t, on && !ask ? C_SEL : dir ? C_LABEL : other ? C_OUTLINE : C_TEXT);
+            cv_rect(4, LIB_H - 1, 232, 1, C_RULE);
+        }
+        if (!say && n > LIB_ROWS && !(ask && s >= LIB_ROWS - 2u) && !(ui.pop && s >= LIB_ROWS - 3u)) {   /* the scroll bar: thicker where the rows shown
+                                                                       * are among them all */
+            int32_t ta = rows_h * (int32_t)ui.lib_top / (int32_t)n - LIB_H * (int32_t)s,
+                    tb = rows_h * ((int32_t)ui.lib_top + LIB_ROWS) / (int32_t)n - LIB_H * (int32_t)s;
+            cv_rect(238, 0, 1, LIB_H, C_RULE);
+            if (ta < LIB_H && tb > 0)
+                cv_rect(237, ta < 0 ? 0 : ta, 3, (tb > LIB_H ? LIB_H : tb) - (ta < 0 ? 0 : ta), C_OUTLINE);
+        }
+        cv_blit(0, (uint32_t)(y0 + LIB_H * (int32_t)s));
+    }
+    cv_begin(240, 240 - y0 - rows_h, C_BLACK);
+    {                                           /* the foot: how to use it, and the rack's count; or the dub's */
+        char f[52];
+        uint32_t k;
+        if (ask)
+            cat(f, 0, sizeof f, "SELECT: SPEED  SEL: MAKE  OCT-: NO");
+        else if (dub_making()) {
+            k = cat(f, 0, sizeof f, "MAKING A DUB ");
+            k = cat_u(f, k, sizeof f, dub.shown);   /* (the row's figure too: dub_tick's, so the two agree) */
+            cat(f, k, sizeof f, "%   OCT+: STOP");
+        } else {
+            k = cat(f, 0, sizeof f, pv.on ? "PLAY: STOP  SEL: ON/OFF  OCT+: DUB  RACK " :
+                    "PLAY: HEAR  SEL: ON/OFF  OCT+: DUB  RACK ");
+            k = cat_u(f, k, sizeof f, rack_n);
+            k = cat(f, k, sizeof f, "/");
+            cat_u(f, k, sizeof f, RACK_MAX);
+        }
+        cv_text((240 - text_w(&FONT_T, f)) / 2, 2, &FONT_T, f, C_LABEL);
     }
     cv_blit(0, (uint32_t)(y0 + rows_h));
 }
@@ -2467,6 +3178,7 @@ void app_frame(void)
     dbg_console();
     dbg_tick();
     drv_tick();                                 /* (the stick's probe: the host's news, the test's commands) */
+    deck_tick();                                /* (decks being emptied: their tapes off, faded out) */
     ann_tick(now);
     if (bootscr.on && boot_frame(now, touched))
         return;
@@ -2528,6 +3240,11 @@ void app_frame(void)
         if (ui.redraw_cfg) {
             ui.redraw_cfg = 0;
             draw_cfg();
+        }
+    } else if (ui.lib_on) {                     /* the library page, the same */
+        if (ui.redraw_lib) {
+            ui.redraw_lib = 0;
+            draw_lib();
         }
     } else {
         if (st.page == PG_EDIT) {               /* EDIT: the selected tape's waveform in place of the cassettes */

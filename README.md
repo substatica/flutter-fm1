@@ -4,9 +4,9 @@
 
 **Status: beta, in early development.** Every build and release is a beta for now (releases are named `X.Y-beta`,
 and the boot screen says BETA): expect changes and rough edges. The tape engine and its effects run and are tested on
-a computer. A first build for the FM-1 plays up to sixteen loops kept in the firmware, any of them on any of the four
-tapes, to try the sound, the controls and the screen. Its USB PORT setting tests a USB stick (below).
-Next comes the USB drive ([milestones](docs/DESIGN.md#9-milestones)).
+a computer. On the FM-1 it plays WAV files from a USB stick: choose them in its library, up to 64 on the rack, any of
+them on any of the four tapes, and make dubs of them (copies at a slower tape speed, or of a file that won't play
+as it is). Recording comes later ([milestones](docs/DESIGN.md#9-milestones)).
 
 ## The idea
 
@@ -27,15 +27,33 @@ Next comes the USB drive ([milestones](docs/DESIGN.md#9-milestones)).
 Where the ideas come from, including the OP-1, Frippertronics, the Space Echo, Basinski and other FM-1 firmwares:
 [docs/INSPIRATION.md](docs/INSPIRATION.md).
 
-## Playing the first build
+## Playing it
+
+The [manual](app/docs/MANUAL.md) has all of this, with pictures of the screen.
 
 At power-on, FLUTTER and a cassette playing show for a couple of seconds; touch any control to skip it. Then the
-screen shows the four tapes as cassettes. One is selected (orange), and the controls are its:
+screen shows the four tapes as cassettes, empty (NO TAPE): the tapes come from a USB stick.
+
+1. Put your WAV files (16 or 24-bit PCM, mono or stereo) on the stick, at its top or in folders. MP3 files, and MP3
+   inside a WAV, don't play: they're listed, and choosing one says why and what to do.
+2. Plug the stick in (see Hardware), press **GLO**, turn SELECT to USB PORT and turn K1 to STICK.
+3. Press **SAVE** for the library: SELECT picks a row, **SEL** opens a folder or puts a WAV on the rack (its place
+   shows on the right; SEL again takes it off), **OCT−** goes back up. **PLAY** plays the WAV, to hear it first (and
+   then each one the cursor stops on, till PLAY again). A file it can't play gets a message in the last rows: why,
+   and what to do. SAVE again goes back to the tapes.
+   - **OCT+** makes a dub of a WAV: a mono copy in the FM-1's own format, put in `TAPES` (at the stick's top), at
+     15 ips (its own rate), 7½ ips (half: half the size, duller) or 3¾ ips (a quarter). SELECT picks the speed, SEL
+     makes it, OCT− doesn't. It's made while you play (the row and the foot show how far; OCT+ twice stops it), then
+     goes on the rack. A dub is named after its WAV ("Rain 7.5 ips.wav"). A file the rack refuses as being in too many
+     pieces on the stick plays once dubbed.
+4. **SHIFT + SELECT** puts a tape from the rack on the selected deck, and **PLAY** plays it.
+
+One tape is selected (orange), and the controls are its:
 
 - **SELECT** picks the tape (on the settings page, a setting).
-- **SHIFT + SELECT** puts another loop on it: turn through the loops (the name shows on the cassette and the top
-  line), and the loop changes once the knob rests for about a third of a second. The tape plays on at its own speed
-  and settings, and each loop keeps its own start and end.
+- **SHIFT + SELECT** puts another tape from the rack on it: turn through them (the name shows on the cassette and
+  the top line), and the tape changes once the knob rests for about a third of a second. The deck plays on at its
+  own speed and settings, and each tape keeps its own start and end.
 - **PLAY** plays or pauses it. The PLAY light is green while it plays.
 - **PRESET** is its speed, up to ×2, and on through zero into reverse.
 - **K1–K4** turn its settings. A button brings up a page of them under the tapes (its light is on), four at a time;
@@ -77,22 +95,22 @@ screen shows the four tapes as cassettes. One is selected (orange), and the cont
   pull, the motor's glide (how long playing, pausing and speed changes take), PRESET's step (0.01 to 0.10), WAV
   LOOPS, CHANGE TAPE, the accent colour (orange, amber, red, pink, violet, blue, cyan or green), and USB PORT.
   - **WAV LOOPS** (on at first): a tape starts on its WAV's own loop points, if the WAV has them (a `smpl` chunk,
-    as samplers and loop editors write). Off, it starts on the whole tape. Tapes load as the FM-1 starts, so a
-    change shows at the next start.
+    as samplers and loop editors write). Off, it starts on the whole tape. It acts as a WAV goes on the rack.
   - **CHANGE TAPE**: AT ONCE (the default), SHIFT + SELECT changes the loop as the knob rests. AT LOOP, a playing
     tape finishes its loop first (CUED shows under the cassette until it comes round); turning back to the loop
     playing calls the change off.
-  - **USB PORT**, a test for now: COMPUTER at every start. STICK makes the port a host for a USB stick (FAT32, on a
-    powered OTG cable: see Hardware). The FM-1 finds the stick, lists its `/LOOPS` folder and measures its speed,
-    and the row shows the result ("R 612 W 405 KB/S"). The test writes a 1 MiB file, `FLUTTER.TMP`, reads it back
-    and deletes it; nothing else on the stick is written. On STICK, a computer can't see the FM-1 (to update it, or
-    for its log). Turn the row back to COMPUTER, then `python tools/flutter_log.py` shows what happened (switch
-    the FM-1 off first and the test's log is lost).
-- **SAVE held a second** saves the debug log.
+  - **USB PORT**: COMPUTER at every start. STICK makes the port a host for a USB stick (FAT32, on a powered OTG
+    cable: see Hardware); once the FM-1 finds it, the rack is the stick's, empty until you choose WAVs in the
+    library. STICK + TEST first measures the stick's speed and shows it ("R 612 W 405 KB/S"): it writes a 1 MiB
+    file, `FLUTTER.TMP`, reads it back and deletes it. Apart from that and the dubs you make (in `TAPES`), nothing on
+    the stick is written: your WAVs never are. On STICK, a
+    computer can't see the FM-1 (to update it, or for its log). Turn the row back to COMPUTER, then
+    `python tools/flutter_log.py` shows what happened (switch the FM-1 off first and its log is lost).
+- **SAVE** opens the library (above); SAVE again goes back. **SHIFT + SAVE** saves the debug log to the flash instead.
 
 B3, F4, B4, F5 and F♯5 aren't used yet.
 
-## Hardware (planned)
+## Hardware
 
 - A USB stick formatted FAT32 (exFAT, as larger sticks come, is planned).
 - **A USB-C OTG Y cable with a charging input, with a charger plugged in. The FM-1 does not power its USB port**,
@@ -109,11 +127,18 @@ B3, F4, B4, F5 and F♯5 aren't used yet.
   ```
 
 - Hear the engine: `build/tests/render IN.wav OUT.wav name=value ...` (see DESIGN §8).
+- The firmware in the host simulator (DESIGN §8.1): the stick, the library, the rack and Make dub, over stick
+  images made for them; and the manual's screenshots:
+
+  ```sh
+  sh tests/run_host_tests.sh                # drive, library, rack, dub
+  sh tests/run_host_tests.sh screens        # app/docs/img, on a stick of demo loops
+  ```
 - The firmware (Linux x86-64 or WSL, with JieLi's toolchain; see the script):
 
   ```sh
-  python tools/make_loops.py --total 64 a.wav b.wav    # the built-in loops (up to 16, 64 s shared among them),
-                                                       # from your own WAVs (and their loop points), into local/
+  python tools/make_loops.py --total 64 a.wav b.wav    # optional: a developer's build's loops in the firmware (up
+                                                       # to 16, 64 s shared), from your own WAVs: local/dev_loops.h
   sh tools/build.sh                                    # app/build/flutter.fwsc
   sh tools/build.sh --host                             # the host simulator (DESIGN §8.1)
   python platform/fm1-base/tools/fm1_install.py app/build/flutter.fwsc   # needs mido and python-rtmidi

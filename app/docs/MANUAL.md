@@ -1,0 +1,379 @@
+# flutter
+
+flutter is an experimental tape machine for the M-VAVE FM-1. It has four tape decks, and each one plays a loop at
+its own speed and length, so the loops drift against each other. The loops are WAV files on a USB stick, and every
+deck has a motor you can slow, stop, push and reverse, plus tape character (wow, flutter, age, saturation and
+damage) and sends to a tape echo, a reverb, a chorus and a flanger.
+
+flutter is a beta. It changes from build to build, and some of what it's for (recording onto the loops, sound on
+sound) isn't built yet. The boot screen says BETA.
+
+![The boot screen: FLUTTER in orange over an outlined cassette, BETA under it](img/screen-boot.png "The boot screen")
+
+---
+
+## Contents
+
+1. Install
+2. What you need
+3. Getting started
+4. The screen
+5. The library
+6. Playing the tapes
+7. The pages
+8. The keys
+9. The settings
+10. What flutter writes on the stick
+11. Troubleshooting
+
+---
+
+## 1. Install
+
+To install flutter from a browser, use Chrome or Edge. Connect the FM-1 by USB, open the install page on flutter's
+site and press Install. Allow MIDI when the browser asks. Don't unplug the cable while it writes.
+
+To install from a terminal, use fm1-base's installer: `python3 tools/fm1_install.py flutter-VERSION.fwsc`. It
+needs Python with `mido` and `python-rtmidi`.
+
+The FM-1 always starts with its USB port facing a computer, even if you switched it to a stick before. So you can
+always reach it to update it: switch it off and on, and connect it.
+
+To go back to M-VAVE's own firmware, use the last section of the install page. For an FM-1 that doesn't start, see
+Troubleshooting.
+
+---
+
+## 2. What you need
+
+- **A USB stick**, formatted FAT32. exFAT, which sticks over 32 GB often come with, doesn't work yet: format the
+  stick FAT32 on a computer first.
+- **A USB-C OTG Y cable with a charging input, and a charger plugged into it.** The FM-1 doesn't power its USB
+  port, so a stick plugged straight in gets no power and isn't found. A powered USB hub may work instead, but not
+  every hub does.
+- **Your loops**, as WAV files anywhere on the stick: at its top, or in folders.
+  - 16-bit or 24-bit PCM, mono or stereo, at any rate from 8 kHz to 192 kHz. A stereo file plays in mono.
+  - MP3 files don't play, and neither does MP3 inside a WAV file, which some sample packs use. Convert those to
+    16-bit PCM WAV first. If you pick one, the library tells you what's wrong with it.
+  - A loop point saved in the WAV (a `smpl` chunk, which samplers and loop editors write) is used: the tape starts
+    on it.
+  - A file plays for up to about 100 minutes at 44.1 kHz. Past that, only its start is used.
+
+---
+
+## 3. Getting started
+
+At power-on, FLUTTER and a turning cassette show for a couple of seconds. Touch any control to skip them. Then you
+see four empty decks, each saying NO TAPE.
+
+![Four empty cassettes, each saying NO TAPE, with LEVEL 80, SPEED 1.00, FILTER OFF and WOBBLE 0 under them](img/screen-empty.png "Four empty decks")
+
+1. Plug the stick in through the powered cable.
+2. Press **GLO** for the settings. Turn **SELECT** down to USB PORT, and turn **K1** to STICK. Once the stick is
+   found, the row says "SAVE opens the library". Press GLO again to go back to the decks.
+3. Press **SAVE** to open the library. Turn **SELECT** to a WAV and press **SEL** to put it on the rack. Do this
+   for a few. Press SAVE again to go back.
+4. **Hold SHIFT** (the lowest key, F3, or the highest, G5) **and turn SELECT** to put a tape from the rack on the
+   selected deck.
+5. Press **PLAY**.
+6. Turn **SELECT** (without SHIFT) to the next deck, and do the same.
+
+![The settings page with USB PORT set to STICK, and "SAVE opens the library" beside it](img/screen-usb.png "USB PORT on STICK")
+
+---
+
+## 4. The screen
+
+![Four decks playing: PAD selected in orange at x1.00, BELLS at x0.80, BEAT 90 at x1.00, DRONE reversed at x0.50; under them LEVEL 80, SPEED 1.00, FILTER 48 LP, WOBBLE 24](img/screen-playing.png "Four decks playing, HOME's dials under them")
+
+| Part | What it shows |
+| --- | --- |
+| Top line | The selected deck (TAPE 1), or for a moment what you just did. When a page has more than one set of dials, the set's name in orange follows. On the right are the four pages, HOME, TAPE, FX and EDIT, with the one shown in orange. A red mark there means a deck has dropped out since the start. |
+| Cassettes | The four decks, 1 and 2 on top, 3 and 4 below. Each shows its tape's name, the tape winding from one spool to the other as the loop plays, and the hubs turning. The selected deck is orange. A shell edged in red has just dropped out (the stick was too slow for a moment). |
+| Under each cassette | Which way it's going (an arrow), or a pause sign. Then its speed and where it is in the loop. CUED means a change of tape is waiting for the loop to come round. MUTE in red means it's muted. |
+| Dials | The four dials of the page shown, for the selected deck: K1 to K4 under them, left to right. Ticks on the right show which set of the page you're on. |
+
+---
+
+## 5. The library
+
+**SAVE** opens the library, in place of the decks. It starts at the top of the stick, and lists its folders and then
+its WAVs, by name. A WAV on the rack shows its place there on the right (RACK 3). Other sound files (MP3, AIFF, FLAC
+and so on) are listed dimmed, so you can see they're there, but they don't play.
+
+![The library at the top of the stick: DRUMS/, FIELD/, then BELLS, DRONE, PAD and PULSE on the rack as RACK 1 to 4, PAD chosen, and VINYL; at the foot SEL: ON/OFF  OCT+: DUB  RACK 6/64](img/screen-library.png "The library")
+
+| Control | What it does |
+| --- | --- |
+| SELECT | Picks a row. |
+| SEL | Opens a folder, or goes up on "..". On a WAV, puts it on the rack, or takes it off if it's on. |
+| OCT− | Goes up a folder. |
+| PLAY | Plays the WAV, so you can hear it first (below). PLAY again stops. |
+| OCT+ | Makes a dub of the WAV (below). |
+| SAVE | Goes back to the decks. So do GLO and the page buttons. |
+
+PRESET, SHIFT + SELECT, SHIFT + PLAY and the keys keep working while the library shows, so you can change what's
+playing from here.
+
+### Hearing a WAV first
+
+Press **PLAY** on a WAV to hear it. It plays from its start and goes round again at its end, at the level of a deck
+at LEVEL 80, with no tape character or effects. The decks play on. Its row says PLAYING, and PLAY is lit.
+
+![The library with PAD's row saying PLAYING, and PLAY: STOP at the foot](img/screen-preview.png "Hearing a WAV")
+
+While PLAY is lit, turn SELECT and the WAV you stop on plays next, after about a third of a second. A folder is
+silent, and a file that can't play says why. Press PLAY again, or leave the library, to stop. With four decks
+playing, a slow stick may make the preview skip: the decks come first.
+
+### The rack
+
+The rack is the list of tapes the decks can play: up to 64, in the order you chose them. Each deck takes any tape on
+it, and two decks can play the same tape. The rack starts empty each time the stick goes in.
+
+You can't take a tape off while a deck plays it: the library says TAPE 2 PLAYS IT. Pause that deck first. Taking
+off a paused deck's tape empties the deck. If you pull the stick out, the rack empties and the decks stop.
+
+If a file can't go on the rack, the library says so in its last three rows: what it didn't do and to which file,
+then why (in red), then what to do about it. Turning SELECT clears the message.
+
+![The library with VINYL chosen, and under it: NOT ADDED: VINYL, then MP3 INSIDE THE WAV in red, then CONVERT IT TO A PCM WAV](img/screen-refused.png "A WAV the library can't play")
+
+| Why | What it means |
+| --- | --- |
+| MP3 INSIDE THE WAV | The file is named `.wav`, but it holds MP3, as some sample packs do. Convert it to a 16 or 24-bit PCM WAV. |
+| MP3, NOT A WAV | An MP3, AIFF, FLAC or other sound file that isn't a WAV. Convert it to a PCM WAV. |
+| 32-BIT FLOAT | Save it as 16 or 24-bit PCM. 8-BIT and 32-BIT are the same: 16 and 24-bit play. |
+| COMPRESSED (ADPCM), NOT PCM | Convert it to a PCM WAV. |
+| NOT A WAV INSIDE | It's named `.wav`, but it isn't one, or its header is broken. Save it again as a WAV. |
+| NO SAMPLES IN IT | The file is empty after its header: it may have been cut short while it was copied. |
+| OVER 2 CHANNELS, UNDER 8 KHZ, OVER 192 KHZ | Save it as mono or stereo, at 8 kHz to 192 kHz. |
+| IN TOO MANY PIECES | The file is scattered across the stick. Make a dub of it (OCT+; the dub plays), or copy it off the stick and back. |
+| THE RACK IS FULL | 64 tapes are on it. Take one off first. |
+| NO ROOM FOR ITS MAP | The rack keeps a map of where each file lies on the stick, and those maps are full. Take a tape off. |
+| ITS PATH TOO LONG | Its folders go too deep. Move it up a folder or two. |
+
+### Make dub
+
+A dub is a copy of a WAV made on the stick, in flutter's own tape format: mono, 16-bit, at a tape speed you choose.
+Dubs go in a folder called `TAPES` at the top of the stick, made with the first dub. Your WAV is only read, never
+changed.
+
+1. In the library, turn SELECT to a WAV and press **OCT+**. The last two rows ask for the speed.
+2. Turn **SELECT** to choose it. The row shows the speed, the dub's sample rate and its size.
+   - **15 IPS** keeps the WAV's own rate.
+   - **7.5 IPS** halves it, so the dub is half the size and duller.
+   - **3.75 IPS** quarters it.
+3. Press **SEL** to make it, or **OCT−** not to.
+
+![The library asking: DUB OF PAD, and < 7.5 IPS 22050 HZ 361 KB > with SELECT: SPEED  SEL: MAKE  OCT-: NO at the foot](img/screen-dub.png "Make dub asking for the speed")
+
+The dub is made while you play. Its WAV's row and the foot show how far it is. To stop it, press OCT+ twice; the
+part made is deleted. When it's done, the top line says DUB MADE and its place on the rack, as the dub goes straight
+on the rack.
+
+![The library while a dub is made: PAD's row says DUB 31%, and the foot MAKING A DUB 31%  OCT+: STOP](img/screen-dub-making.png "A dub being made")
+
+A dub is named after its WAV and speed: "Pad.wav" at 7.5 ips makes "Pad 7.5 ips.wav", and " 2" is added if that
+name is taken. It keeps the WAV's loop points (from the WAV's `smpl` chunk, or the start and end you set in EDIT if
+the WAV is on the rack).
+
+![The TAPES folder: PAD 7.5 IPS, RACK 7](img/screen-tapes.png "Your dubs, in TAPES")
+
+Make a dub when:
+
+- The library says IN TOO MANY PIECES. The dub is made in one piece and plays.
+- You want a tape at a slower speed: duller, smaller, and easier on the stick when four decks play at once.
+
+Speeds that would go below 8 kHz aren't offered: a 22.05 kHz WAV can be dubbed at 15 or 7.5 ips, but not 3.75. A
+48 kHz WAV gives dubs at 48, 24 and 12 kHz. Making the dub needs room on the stick in one piece. If the stick is
+nearly full, finding that room can take a few seconds, and the decks may drop out meanwhile.
+
+---
+
+## 6. Playing the tapes
+
+One deck is selected (orange), and these controls are its:
+
+| Control | What it does |
+| --- | --- |
+| SELECT | Selects a deck: 1, 2, 3, 4. On the settings page and in the library, it picks a row instead. |
+| SHIFT + SELECT | Changes the selected deck's tape: turn through the rack, and the name shows on the cassette and the top line. The tape changes once the knob rests for about a third of a second, so you can turn past tapes without hearing them. The deck plays on at its own speed and settings. |
+| PLAY | Plays or pauses the deck. The motor takes half a second to get up to speed or to stop, and the tape stays where it is. The PLAY light is green while the selected deck plays. |
+| PRESET | The deck's speed, from ×0 to ×2 in steps of 0.05. Turn on through zero and it plays backwards, down to ×−2. |
+| K1 to K4 | The dials of the page shown (below). |
+| ALGO | Scrolls the page to its next set of four dials. |
+
+Each tape keeps its own loop start and end (EDIT), so changing back to a tape finds them as you left them.
+
+**Hold SHIFT** and the controls act on all four decks, and every cassette turns orange. PLAY plays every deck that
+has a tape if none is playing, or pauses them all. PRESET and the dials move every deck's setting by the same step,
+so differences between the decks are kept. The decks' own keys aren't affected by SHIFT.
+
+![SHIFT held: every cassette orange, and the top line says SHIFT: ALL TAPES](img/screen-shift.png "SHIFT held")
+
+---
+
+## 7. The pages
+
+A button brings up a page of dials under the decks, four at a time, for the selected deck. The page's button is lit,
+and the other pages' glow dim. A page with more than one set has ticks on the right; **ALGO** scrolls through the
+sets, and each page remembers its set.
+
+| Button | Page | Dials |
+| --- | --- | --- |
+| HOME | HOME | LEVEL, SPEED (the same as PRESET), FILTER (turn left from OFF for a low-pass, right for a high-pass) and WOBBLE (wow and flutter together, from the tape's own up to seasick). |
+| ENV | TAPE | CHARACTER: WOW, FLUTTER, AGE (dulling, as an old tape) and SAT (saturation). Then DAMAGE: dropouts and motor snags. |
+| FX | FX | SENDS: how much of the deck goes to the ECHO, VERB, CHORUS and FLANGER. All are 0 at first, so a deck plays dry. Then FILTER (HOME's), then the effects' own: ECHO (TIME, FDBK, TONE, WOBBLE), REVERB (SIZE, DAMP), CHORUS (RATE, DEPTH), FLANGER (RATE, DEPTH, FDBK). There's one of each effect, so their own dials are the same for every deck. |
+| EDIT | EDIT | START, END and PAN, with the tape's waveform in place of the cassettes (below). |
+
+![The TAPE page: CHARACTER, with WOW, FLUTTER, AGE and SAT under the cassettes](img/screen-tape.png "TAPE: the tape's character")
+
+![The FX page: SENDS, with ECHO 40 and VERB 30](img/screen-fx.png "FX: the sends")
+
+The flanger is deepest with its send at full. The echo is a tape echo, so turning its TIME bends the pitch of what's
+in it, as a real one does.
+
+### EDIT: the loop
+
+EDIT shows the selected deck's tape as a waveform: the whole tape, with the loop's start and end as orange lines,
+the tape outside them faded, and the head as a white line. The top right gives the loop's length and the tape's.
+
+![EDIT: PAD's waveform, START at 1.00 s and END at 7.00 s marked, LOOP 6.00 OF 8.00 S](img/screen-edit.png "EDIT: the loop on the whole tape")
+
+- **START** and **END** are seconds into the tape, to hundredths. A click moves them 10 ms, and a fast turn moves
+  them further. The loop is never shorter than 50 ms.
+- Moving START sends the tape there, so you hear the new start at once. Moving END before the head sends it round to
+  the start.
+- While you turn START or END, and for two seconds after, the waveform zooms in to about a second around it, so you
+  can place it on a beat.
+- **SHIFT** moves every deck's start or end together.
+- **PAN** places the deck from left to right.
+
+![EDIT zoomed in round END at 6.80 s: ZOOM 6.42 TO 7.56 S](img/screen-zoom.png "EDIT zoomed in while END turns")
+
+---
+
+## 8. The keys
+
+The lowest and the highest keys, **F3 and G5, are both SHIFT**, so either hand has one. In between, each deck has
+five keys in a row: a live button, a select key, a live button, a select key, a live button. A select key selects
+its deck, as SELECT does.
+
+The groups run, from left to right, decks 1, 3, 2 and 4. So each half of the keyboard is a column of the screen, top
+deck first, and the top decks' live buttons are black keys while the bottom decks' are white.
+
+| Deck | Live button 1 | Select | Live button 2 | Select | Live button 3 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | F♯3 | G3 | G♯3 | A3 | A♯3 |
+| 3 | C4 | C♯4 | D4 | D♯4 | E4 |
+| 2 | F♯4 | G4 | G♯4 | A4 | A♯4 |
+| 4 | C5 | C♯5 | D5 | D♯5 | E5 |
+
+B3, F4, B4, F5 and F♯5 aren't used yet.
+
+### Live buttons
+
+What the three live buttons do is set on the settings page, the same for every deck. At first they're PLAY, DRAG
+and MUTE. Two can do the same thing, and two held at once both act.
+
+| Action | What it does |
+| --- | --- |
+| PLAY | Plays or pauses the deck. There's no stop-and-go-back-to-the-start: it's a tape machine. |
+| MUTE | Silences the deck, and its sends to the effects, while the tape runs on. Press again to bring it back. |
+| DRAG | Held: slows the tape like a finger on the reel. A touch dips the pitch, a long hold drags it to a halt; let go and it comes back up to speed. |
+| PUSH | Held: speeds the tape up, toward twice its speed. |
+| REVERSE | Turns the tape round at the same speed, the motor gliding through zero. Press again to turn it back. |
+| THROW | Held: sends all of the deck into the echo, for a dub throw. |
+| DAMAGE | Held: all the dropouts and snags the tape can take. |
+
+Every deck's live buttons glow at half brightness, and the selected deck's are fully lit. The ones engaged (playing,
+muted, reversed, held) flash.
+
+---
+
+## 9. The settings
+
+**GLO** opens the settings in place of the decks. Turn **SELECT** to a setting and turn **K1** to change it (K2 to
+K4 work too). GLO again, or a page button, goes back and saves them, so they come back the next time the FM-1
+starts. The decks keep playing meanwhile.
+
+![The settings page: LIVE BUTTON 1 PLAY, LIVE BUTTON 2 DRAG, LIVE BUTTON 3 MUTE, DRAG AND PUSH 2.0 s, MOTOR 0.5 s](img/screen-settings.png "The settings")
+
+| Setting | What it does | At first |
+| --- | --- | --- |
+| LIVE BUTTON 1, 2, 3 | What each deck's live buttons do: PLAY, MUTE, DRAG, PUSH, REVERSE, THROW or DAMAGE. | PLAY, DRAG, MUTE |
+| DRAG AND PUSH | How long DRAG takes to bring a tape at ×1 to a stop, from 0.5 to 8.0 s. PUSH speeds up at the same rate. | 2.0 s |
+| MOTOR | How long the motor takes to change speed by ×1, when you play, pause or turn PRESET: from 0 (at once) to 3.0 s. | 0.5 s |
+| SPEED STEP | How far PRESET and SPEED move a click: 0.01, 0.02, 0.05 or 0.10. | 0.05 |
+| WAV LOOPS | ON: a tape starts on its WAV's own loop points, if it has them. OFF: on the whole tape. It takes effect as a WAV goes on the rack. | ON |
+| CHANGE TAPE | AT ONCE: SHIFT + SELECT changes the tape as the knob rests. AT LOOP: a playing deck finishes its loop first, showing CUED until it comes round; turning back to the tape playing calls the change off. | AT ONCE |
+| ACCENT | The highlight colour: orange, amber, red, pink, violet, blue, cyan or green. | Orange |
+| USB PORT | COMPUTER, STICK or STICK + TEST (below). It's never saved: the FM-1 always starts on COMPUTER. | COMPUTER |
+
+### USB PORT
+
+The FM-1 has one USB port, and this says what's on it.
+
+- **COMPUTER**: a computer, for updates, USB audio and MIDI, and flutter's log.
+- **STICK**: the port looks for a USB stick. Once the stick is found, the rack is the stick's, empty until you choose
+  WAVs in the library. The row's right side says what's happening: looking for a stick, "SAVE opens the library",
+  how many tapes are on the rack, or what went wrong.
+- **STICK + TEST**: first measures the stick's speed and shows it (R 612 W 405 KB/S, its reads and writes). It
+  writes a scratch file, reads it back and deletes it. The rack is empty while it runs.
+
+While the port is on a stick, a computer can't see the FM-1. Turn the row back to COMPUTER, or switch the FM-1 off
+and on.
+
+---
+
+## 10. What flutter writes on the stick
+
+Your WAVs are never written. flutter reads them where they are and plays them straight from the stick.
+
+flutter writes only:
+
+- **Your dubs**, in `TAPES` (made if it isn't there). A dub is made as `TAPES/DUB.TMP` and named only when it's
+  finished, so if the stick is pulled out or the power goes while it's made, `DUB.TMP` is all that's left, and the
+  next dub uses it again. You can delete it on a computer.
+- **The speed test's scratch file**, `FLUTTER.TMP` (1 MiB), with STICK + TEST only. It's deleted when the test ends.
+
+Dubs are ordinary WAV files: a computer plays them, and you can copy, rename or delete them there. A dub's name is
+your choice afterwards, but keep it in `TAPES`.
+
+---
+
+## 11. Troubleshooting
+
+**The stick isn't found.** The FM-1 doesn't power its port: use an OTG Y cable with a charger plugged into it, or a
+powered hub. Check that USB PORT is on STICK. Some sticks don't answer at first, and flutter tries again by itself;
+if the row still says it's looking, pull the stick out and put it back. If it says the stick has no FAT file system,
+format it FAT32 on a computer.
+
+**The library says NO WAVS ON THE STICK.** Put your WAVs on it on a computer, at its top or in folders.
+
+**A WAV isn't on the list.** Only files ending `.wav` are listed (and other sound files, dimmed). Hidden and system
+files, and files and folders whose names start with a dot, are left out. A folder lists its first 400 entries.
+
+**No sound.** Turn MASTER up. Check that the deck has a tape (not NO TAPE), that it's playing (an arrow under it,
+not a pause sign), that its speed isn't ×0, and that it isn't muted.
+
+**A cassette's edge flashes red, or the top line has a red mark.** A deck dropped out because the stick was slow
+for a moment. A WAV plays as it is on the stick, so a stereo or 24-bit one asks two or three times as much of the
+stick as a mono 16-bit one. Dubs are mono 16-bit, and a dub at 7.5 ips asks half as much again. Fewer decks at once
+help too. STICK + TEST shows how fast your stick is: four decks of mono 16-bit at 44.1 kHz need about 350 KB/s.
+
+**Reporting a problem.** flutter keeps a log of what happened. With the FM-1 on a computer (USB PORT on COMPUTER),
+run `python tools/flutter_log.py` from flutter's source to read it. Switching the FM-1 off loses the log, so press
+SHIFT + SAVE first, which saves its last part to the FM-1's flash; the log tool's `saved` command reads it back.
+
+**The FM-1 doesn't start after an install.** After two failed starts, it starts in SAFE MODE, with no sound but
+with USB working, so the install page can reach it. Install again, or put M-VAVE's firmware back from the same
+page. If even safe mode fails twice, the FM-1 drops into the chip's own update mode. For the rescue tools, see
+felucca-bsp's `tools/fm1_rescue.sh`.
+
+---
+
+flutter is free software under the GPL-3.0. It's built on fm1-base and felucca-bsp, and its reverb is Mutable
+Instruments Clouds' (Emilie Gillet, MIT) as ported in murmur. M-VAVE and FM-1 are trademarks of their owners;
+flutter isn't affiliated with M-VAVE.

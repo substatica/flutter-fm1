@@ -401,6 +401,37 @@ static void test_standstill(void)
     CHECK(loud == 0, "stopped by its motor: %u frames not silent", loud);
 }
 
+/* a stopped deck at its loop's start reads round to the loop's end (the Hermite's sample before it): END turned onto
+ * pages not yet in (EDIT, a paused tape) is waited for in silence, not a dropout. Found on the FM-1's stick, where a
+ * page takes milliseconds to come */
+static void test_still_edge(void)
+{
+    uint32_t len = 200000, lba = 1000, j, i;
+    int16_t *t;
+    tp_tape_t tape = tape_at(lba, len, 44100, 0);
+    setup(65536, 1e6, 0.003);                   /* 3 ms a command */
+    t = sim_samples(&D, lba);
+    for (j = 0; j < len; j++)
+        t[j] = pat(j);
+    plain(&E.deck[0].p, 1.0f);
+    E.deck[0].p.play = 0;
+    E.deck[0].p.loop_start = 0;
+    E.deck[0].p.loop_end = 150000;
+    tp_load(&E, 0, &tape, 0);
+    sim_settle(&D, &E, &IO);
+    run(0, 0, 4410);
+    for (i = 0; i < 20u; i++) {                 /* END turned back a page at a time, 50 ms apart */
+        E.deck[0].p.loop_end = 150000u - (i + 1u) * TP_PAGE;
+        run(0, 0, 2205);
+    }
+    CHECK(E.deck[0].underruns == 0, "a stopped deck at its loop's start, END turned: %u underruns (silent: none)",
+          E.deck[0].underruns);
+    CHECK(E.deck[0].pos == 0, "a stopped deck: the head moved to %d", (int)E.deck[0].pos);
+    E.deck[0].p.play = 1;                       /* playing, it still counts what it misses */
+    run(0, 0, 44100);
+    CHECK(E.deck[0].underruns == 0, "then playing: %u underruns", E.deck[0].underruns);
+}
+
 /* a level (or a send) changed between blocks glides across the next block: no step */
 static void test_gain_glide(void)
 {
@@ -1055,6 +1086,7 @@ int main(void)
     test_change_now_edge();
     test_change_loop();
     test_standstill();
+    test_still_edge();
     test_gain_glide();
     test_filter();
     test_record_exact();

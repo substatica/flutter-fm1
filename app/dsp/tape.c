@@ -575,7 +575,8 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
     d->frac = frac;
     d->flt_s1 = s1;
     d->flt_s2 = s2;
-    if (miss)
+    if (miss && (g0 > 0.0f || g1 > 0.0f))      /* (a stopped head is silent: a page it waits for is not heard, as at
+                                                 * its loop's start, END turned onto pages not yet in) */
         d->underruns++;
 }
 

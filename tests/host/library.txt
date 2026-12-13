@@ -1,0 +1,222 @@
+# (tests/run_host_tests.sh: STICKIMG is stick_img's masters stick)
+# M2, the library page: a stick with three masters in LOOPS (two refused) and a folder. The USB PORT row to STICK: the
+# rack the stick's, empty; SAVE's page lists the stick's top (LOOPS/, Float, MP3 inside, Root take, Song.mp3): each
+# refused with a popup (32-bit float; MP3 inside; an MP3, for the rack and for a dub), the popup gone on a turn, Root
+# take on the rack and off, then played (PLAY: the preview, round its loop, every page a ramp), the cursor moved onto
+# MP3 inside (stopped; at rest, NOT PLAYED) and back (played again), PLAY again (off); then LOOPS (Old takes/, Bass, Drone C, Loop One, Many pieces, Rain on Glass - field):
+# the three masters put on the rack, the two refused; deck 1 onto Rain from empty and played from the stick (every page
+# as the file has it), then onto Drone C; EDIT's zoom read off the stick; STICK + TEST (the rack emptied while it runs,
+# the stick's again after, empty), the test stopped half way by STICK; pulled out.
+wait 2700
+expect rack 0
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+turn K1 1
+wait 100
+usbh stick STICKIMG
+wait 500
+expect drive 1
+expect rack_stick 1
+expect rack 0
+expect lib_state 2
+expect lib_rows 5
+expect drive_writes 0
+tap SAVE
+wait 300
+expect lib_on 1
+expect lib_cur 0
+expect lib_pop 0
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+expect lib_pop 1
+expect rack 0
+shot k0a-float.png
+turn SELECT 1
+wait 60
+expect lib_pop 0
+tap SEL
+wait 150
+expect lib_pop 1
+expect rack 0
+shot k0b-mp3.png
+turn SELECT 2
+wait 60
+tap SEL
+wait 150
+expect lib_pop 1
+expect rack 0
+tap OCT+
+wait 100
+expect lib_pop 1
+expect dub_state 0
+shot k0c-song.png
+turn SELECT -1
+wait 60
+expect lib_pop 0
+tap SEL
+wait 150
+expect rack 1
+expect rack_ok 1
+tap SEL
+wait 150
+expect rack 0
+expect pv_on 0
+tap PLAY
+wait 300
+expect pv_on 1
+expect pv_play 1
+expect deck1_loaded 0
+wait 1500
+expect pv_pages >30
+expect pv_under 0
+expect sk_ramp_bad 0
+shot k0d-playing.png
+turn SELECT -1
+wait 60
+expect pv_play 0
+expect pv_on 1
+wait 400
+expect lib_pop 1
+expect pv_play 0
+shot k0e-not-played.png
+turn SELECT 1
+wait 60
+expect lib_pop 0
+wait 500
+expect pv_play 1
+tap PLAY
+wait 100
+expect pv_on 0
+expect pv_play 0
+expect pv_under 0
+expect sk_ramp_bad 0
+turn SELECT -3
+wait 60
+expect lib_cur 0
+tap SEL
+wait 400
+expect lib_rows 7
+expect lib_cur 0
+turn SELECT 6
+wait 60
+tap SEL
+wait 150
+expect rack 1
+turn SELECT -2
+wait 60
+tap SEL
+wait 150
+expect rack 1
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+expect rack 1
+shot k1-refused.png
+turn SELECT -3
+wait 60
+tap SEL
+wait 150
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+expect rack 3
+expect rack_ok 1
+shot k2-three.png
+turn SELECT -2
+wait 60
+tap SEL
+wait 400
+expect lib_rows 1
+shot k3-folder.png
+tap SEL
+wait 400
+expect lib_rows 7
+expect lib_cur 1
+tap SAVE
+wait 200
+key 0 down
+turn SELECT 1
+wait 600
+key 0 up
+wait 300
+expect deck1_tape 1
+expect deck1_stick 1
+tap PLAY
+wait 3000
+shot k4-playing.png
+expect sk_pages >20
+expect sk_errors 0
+expect sk_ramp_bad 0
+expect sk_ramp_ok >20
+expect io_errors 0
+expect deck1_under 0
+key 0 down
+turn SELECT 2
+wait 100
+shot k5-picking.png
+wait 500
+key 0 up
+wait 1500
+expect deck1_tape 3
+expect sk_ramp_bad 0
+expect deck1_under 0
+expect io_errors 0
+tap EDIT
+wait 300
+shot k6-edit.png
+turn K1 3
+wait 400
+shot k6b-zoom-start.png
+expect zoom_views >0
+expect zoom_bad 0
+expect zoom_at <100
+turn K2 -2
+wait 400
+shot k6c-zoom-end.png
+expect zoom_views >1
+expect zoom_bad 0
+expect zoom_at >200
+expect deck1_under 0
+expect io_errors 0
+wait 2000
+tap EDIT
+wait 200
+tap GLO
+wait 200
+turn K1 1
+wait 100
+expect rack_stick 0
+expect rack 0
+wait 200
+expect deck1_loaded 0
+shot k7-testing.png
+wait 4500
+expect drive_writes >2047
+expect rack_stick 1
+expect rack 0
+turn K1 -1
+wait 200
+expect rack_stick 1
+turn K1 1
+wait 300
+expect rack_stick 0
+turn K1 -1
+wait 300
+expect rack_stick 1
+expect lib_state 2
+shot k8-stopped.png
+tap GLO
+wait 500
+expect io_errors 0
+usbh unplug
+wait 300
+expect rack_stick 0
+expect deck1_stick 0
+wait 500
+shot k9-gone.png

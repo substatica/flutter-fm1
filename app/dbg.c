@@ -6,7 +6,7 @@
  *     the port, then each line as it comes; the computer may type commands (dbg_command: help, stat, log, saved,
  *     save, clear);
  *   - from the flash (OBJ_LOG, which a power-off keeps): the ring's newest lines, saved when asked (the console's
- *     save, SAVE held a second) and at the first start after a crash; the console's saved prints them.
+ *     save, SHIFT + SAVE) and at the first start after a crash; the console's saved prints them.
  * Main loop only: the audio interrupt counts, and the main loop logs what the counts did (app.c dbg_tick).
  * Part of the unity build: app.c includes it. */
 #include <stdarg.h>

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 flutter contributors
-"""Make the built-in loops of a flash build (docs/DESIGN.md §9, M0): excerpts of your own WAV files, as IMA ADPCM
-pages the firmware decodes as the decks reach them. The output is a C header of your audio: it stays out of git
-(local/ is git-ignored), and the firmware builds without it (four empty decks).
+"""Make the built-in loops of a developer's build (docs/DESIGN.md §9): excerpts of your own WAV files, as IMA ADPCM
+pages the firmware decodes as the decks reach them, on the rack while no stick is in. The output is a C header of your
+audio: it stays out of git (local/ is git-ignored), and the firmware is built without it (the tapes come from a
+stick's library) unless it is there as local/dev_loops.h.
 
-    python tools/make_loops.py [--seconds S | --total T] [--out local/loops.h] FILE.wav[@START] ...
+    python tools/make_loops.py [--seconds S | --total T] [--out local/dev_loops.h] FILE.wav[@START] ...
 
 One loop per FILE, at most sixteen: the rack, the tapes the four decks take (decks 1 to 4 start on the first four).
 --total T splits T seconds evenly among them (S each); the firmware holds about 64 s of loops in all (DESIGN.md §5).
@@ -174,7 +175,7 @@ def main():
     ap.add_argument("files", nargs="+")
     ap.add_argument("--seconds", type=float, default=8.0)
     ap.add_argument("--total", type=float, help="seconds of loops in all, split evenly (instead of --seconds)")
-    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "local", "loops.h"))
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "local", "dev_loops.h"))
     a = ap.parse_args()
     if len(a.files) > 16:
         raise SystemExit("make_loops: sixteen loops at most (the rack)")

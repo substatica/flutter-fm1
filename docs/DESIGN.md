@@ -40,7 +40,7 @@ minutes each, with RAM used only as a window onto them.
 | --- | --- | --- |
 | D1 | **Storage: a USB mass-storage stick on the FM-1's port**, in host mode. FatFs for files; raw sector streaming for the tapes. The layer above the drive does not care what the drive is, so the m-card microSD mod (`sd = true`, already in fm1-base) can serve as a second drive later | proposed |
 | D2 | **Power-on is always USB device mode** (the invariant that keeps updates working). Proposal: if no computer has enumerated the FM-1 within ~2 s of power-on, switch to host mode and look for a drive. OPTIONS' DRIVE switches back. Never saved | **your call** |
-| D3 | **Sample files are master tapes** (§3, Masters and dubs). A deck plays a library WAV where it is, as its *master*, with every playback feature. Masters are write-protected: REC on one makes a *dub*, a copy the deck records on, so library files are never written. The library can also make a dub on request: for a file too heavy to stream, or for a slower tape speed's sound. No LOAD setting. **Format of the tapes the FM-1 writes** (dubs and new recordings): mono int16 WAV, its data starting 4 KiB into the file, the file contiguous and a whole number of 4 KiB pages long; loop points in a `smpl` chunk (which computer samplers read). A dub made by REC keeps its master's sample rate. New recordings and Make dub use three tape speeds: 15 ips (44.1 kHz), 7½ ips (22.05 kHz), 3¾ ips (11.025 kHz). Each halving halves the file for the same playing time, and halves the bandwidth, so it sounds duller, as slower tape does | proposed |
+| D3 | **Sample files are master tapes** (§3, Masters and dubs). A deck plays a library WAV where it is, as its *master*, with every playback feature. Masters are write-protected: REC on one makes a *dub*, a copy the deck records on, so library files are never written. The library can also make a dub on request: for a file too heavy to stream, or for a slower tape speed's sound. No LOAD setting. **Format of the tapes the FM-1 writes** (dubs and new recordings): mono int16 WAV, its data starting 4 KiB into the file, the file contiguous and a whole number of 4 KiB pages long; loop points in a `smpl` chunk (which computer samplers read). A dub made by REC keeps its master's sample rate. New recordings and Make dub use three tape speeds: 15 ips (44.1 kHz), 7½ ips (22.05 kHz), 3¾ ips (11.025 kHz). Each halving halves the file for the same playing time, and halves the bandwidth, so it sounds duller, as slower tape does. Make dub as built (§3) halves the master's own rate: a 44.1 kHz master's dubs are at these three rates, a 48 kHz master's at 48, 24 and 12 kHz (a fractional rate change, to 22.05 kHz, is not built) | proposed |
 | D4 | **Four decks, each with its own motor** (independent loops, Eno). Later, LINK gangs them into one four-track transport (OP-1, Portastudio) | proposed |
 | D5 | **What gets recorded: the output.** The FM-1 has no audio input, so it records what it plays, the decks' mix with the effects: onto an armed tape (bouncing, sound on sound) or into a new file (§6, REC). A computer's audio is left for now: the FM-1 has one USB port, so with a computer on it there is no stick to record onto (it would need the SD card mod). Later, maybe: a USB audio interface beside the stick behind a powered hub, which needs a host that serves two devices; a voice on the keys, as the OP-1 records its synths | decided |
 | D6 | **The engine** is portable C, tested on a PC over a simulated drive, as murmur's is | done (M0) |
@@ -53,10 +53,11 @@ minutes each, with RAM used only as a window onto them.
 ### On the stick
 
 ```
-/LOOPS/      the library, the master tapes: any WAV (16/24-bit, mono/stereo, 44.1/48 kHz), copied on from a
-             computer; played where they are, never written
-/TAPES/      tapes the FM-1 writes: dubs of masters and new recordings (TAPE001.WAV ...), D3's format, readable
-             by any computer
+(anywhere)   the library, the master tapes: any WAV outside /TAPES (16/24-bit, mono/stereo, 8–192 kHz), copied on
+             from a computer, at the top or in folders (no folder needed: one asked for would confuse); played where
+             they are, never written
+/TAPES/      tapes the FM-1 writes: dubs of masters ("Rain.wav", "Rain 7.5 ips.wav": Make dub names them after
+             their master) and new recordings (TAPE001.WAV ...), D3's format, readable by any computer
 /RECORDINGS/ the output recorded (REC001.WAV ...): 16-bit stereo WAV, loaded onto a deck as a master is
 /SESSIONS/   (later) which tape is on which deck, loop points, settings: small text files
 ```
@@ -97,24 +98,66 @@ onto a deck and plays at once. Nothing is copied to play.
 - Later, maybe: write-enabling a master to record straight onto the original. That would be destructive, and clean
   only for mono 16-bit WAVs.
 
-**The library as built (M2).** Once a stick is mounted (on STICK; on STICK + TEST, once its speed test ends),
-`/LOOPS` is read, a file a pass of the main loop (`sk_scan_step`, from `drv_tick`: the main loop held for one file's
-opening at a time; the USB PORT row says "Reading /LOOPS" meanwhile, the decks playing on). It goes into the folders
-in it, three deep and sixteen at most (folders and files starting with "." and hidden ones left out, so a Mac's `._`
-companions are). The first 64 WAVs found (any case of `.wav`; `RACK_MAX`) are each opened once for their header
-(`app/wav.h`: the format, the data chunk, the `smpl` chunk's first loop) and their fast-seek map, then closed; the
-maps lie one after another in a 4 KiB pool (`sk.pool`: a master in one piece takes 4 words). They go on the rack
-sorted by folder (`/LOOPS` itself first), then by name, each labelled as `make_loops.py` labels a loop (the name
-before " - ", 31 characters at most). A file that is not 16/24-bit PCM, mono or stereo, or is in more than 15 pieces
-on the stick, is left out and logged (one in more pieces will want a dub). The decks go onto the rack's first four at once, and SHIFT
-+ SELECT picks among the rest. When the stick goes, the rack is the flash's loops again. A master's page is read in
+**The library as built (M2).** Nothing is built into the firmware (a developer's build can have loops in it, §9),
+so the rack starts empty, and the decks with it. Once a stick is mounted (on STICK; on STICK + TEST, once its speed
+test ends) the rack is the stick's, still empty. SAVE opens the library page (§6) on the stick's top: every WAV on
+the stick is a master, wherever it is (`/TAPES` made by the first dub, below; a WAV in it goes on the rack and plays
+as a master does). A folder is listed a folder at a time (`sk_list_step`, from `drv_tick`: its entries read for 4 ms
+a pass of the main loop, the decks playing on; 400 entries and 8 KiB of names at most, the rest counted and left
+out), its folders first, then its WAVs (any case of `.wav`) and its other sound files (MP3, AIFF, FLAC, Ogg, Opus,
+M4A, AAC, WMA by their names' ends: listed dim so that choosing one can say why it does not play), each by name,
+case ignored ("Take.wav" before "Take 2.wav"); files and folders starting with "." and hidden or system ones are left
+out, so a Mac's `._` companions are. A file is checked only when chosen, not as it is listed. A WAV chosen is
+opened once for its header (`app/wav.h`: the format, the data chunk, the `smpl` chunk's first loop) and its fast-seek
+map, then closed, and goes on the rack after the tapes there (64 at most,
+`RACK_MAX`), labelled as `make_loops.py` labels a loop (the name before " - ", 31 characters at most). The maps lie
+one after another in a 4 KiB pool (`sk.pool`: a master in one piece takes 4 words), in the rack's order, closing up
+when one comes off. A file that is not 16/24-bit PCM, mono or stereo, or is in more than 15 pieces on the stick, is
+refused, the page saying why and what to do (§6, its popup: MP3 INSIDE THE WAV / CONVERT IT TO A PCM WAV; its format
+tag, bits, channels and rate in the log) (a dub of one in more pieces plays: OCT+). Chosen again, a WAV comes
+off the rack, unless a deck plays it (a paused deck holding it is emptied). The decks are left as they are: SHIFT +
+SELECT puts a tape on one. When the stick goes its tapes leave the rack, and the decks holding them are emptied (a
+playing one faded out over 30 ms first). FatFs runs only with nothing under way on the stick (`sk_settle` first). A master's page is read in
 up to 9 sectors at a time (`sk_stage`), so a mono 16-bit page takes one command, a stereo 16-bit page two, and a
 stereo 24-bit page three. EDIT's waveforms of the masters, and its zoomed view, are read a page at a time while
 the engine wants none (`side_pump`, from `stream_pump`: a page under way ended first, then the zoom's, then the
 waveforms'), their frames summed as they come off the stick, and never begun in a pump run in which the engine asked
-for a page. The engine's drive has master *r* of scan *g* at sector
-(65 + (*g* mod 60) × 64 + *r*) × 2^20, past the flash's loops, so a page cached from another stick or scan is
-never taken for one of these (a master's first 2^28 samples, ~1.7 hours, have a place: past that it is cut).
+for a page. The engine's drive has each master at sector (65 + *i*) × 2^20, past a developer's build's loops, *i*
+its id: a master put on the rack takes the next id not on it, counting round 4,031, so a page cached of one taken
+off, or of another stick's, is never taken for a later one's (a master's first 2^28 samples, ~1.7 hours, have a
+place: past that it is cut).
+
+**Make dub as built (M2, `app/dub.c`).** OCT+ on a WAV in the library asks for a dub of it: the WAV is opened for its
+header and where it lies (a map of up to 511 pieces: so a file in too many pieces for the rack can be dubbed, and its
+dub plays), and the page asks its speed, SELECT choosing: 15 ips (the master's rate), 7½ ips (half) or 3¾ ips (a
+quarter), each with its rate and its file's size (a speed whose rate would fall under 8 kHz is not offered; the last
+speed chosen is offered first). SEL makes it, OCT− does not. Then:
+
+- **Its file, at once (FatFs):** `/TAPES` made if it is not there; `/TAPES/DUB.TMP` made (over any left from before),
+  its whole size found in one piece (`f_expand`), and where it lies read from its fast-seek map, as a master's is (one
+  piece, or the dub is not made: NO ROOM IN ONE PIECE). FatFs walks the FAT from where it last allocated to find the
+  room, which on a stick with space after its files is a few sectors; on one nearly full it can walk the whole FAT,
+  seconds in which the decks run dry. The log says how long it took.
+- **Its pages, as the stick has time:** the master's pages read as a tape's are (`sk_page` on the master's own slot,
+  `SK_SRC`), halved once or twice (`wav.h`'s half-band: 47 taps, a Kaiser-windowed sinc, flat to 0.2 of the rate,
+  -6 dB at 0.25, 70 dB down from 0.3; its output centred on every second input, so the dub's sample *i* is the
+  master's 2*i* or 4*i*, and loop points scale with it), and the dub's pages written raw, a 4 KiB page a command
+  (`sk_write`), each checked to fall within the file's sectors. They take the stick only when the engine wants no
+  page (`side_pump`), in turn with EDIT's waveforms, never in a pump run in which the engine asked for one, so a
+  deck waits for one dub command at most (a 4 KiB write: 9 ms on the stick tested, 17 at the longest).
+- **Its header, last:** the header page (D3's format: fmt; `smpl` with the loop, if it has one; JUNK to 4088; the
+  data chunk's head) written after the samples and their tail, then the file renamed (FatFs): the master's label
+  (as the rack labels it), " 7.5 ips" or " 3.75 ips" after it, " 2" and on if that is taken, ".wav". So a dub cut
+  short (the stick pulled out, the power gone) is only `DUB.TMP`, never a WAV, and the next dub makes it over; a dub
+  stopped (OCT+ twice) or failed is deleted. Its loop is its master's on the rack, if one is set there, else its WAV's
+  own.
+- **Then on the rack,** after the tapes there (if there is room; it says so if not), and `/TAPES` listed again if it
+  is the folder shown, the cursor on the dub.
+
+One dub at a time; the decks play on, and the library can be browsed and the rack changed meanwhile. The page shows
+how far it is, on the master's row and at the foot. Its buffers are the stick test's (`drv_buf`, 16 KiB), which never
+runs while the library does. Masters are still never written: only the dub's own file is. A dub is a tape like any
+other for now; recording onto one comes with M4.
 
 **Streaming.** Once a deck's file is open, the decks never go through FatFs.
 
@@ -316,7 +359,7 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
   taking its time (`FM1B_HOST_DRIVE_CMD_US`, `FM1B_HOST_DRIVE_SECTOR_US`). A stream, as `plat_sd_read_next`, comes
   with stage 2.
 - **The probe** (`app/drive.c`), stage 1's test on the device. The settings page's USB PORT row (§6) makes the port a
-  host. A stick found is logged (its name and size) and mounted. On STICK + TEST its `/LOOPS` is listed, then it is
+  host. A stick found is logged (its name and size) and mounted. On STICK + TEST its top is listed, then it is
   timed (on STICK its library goes on the rack at once, untimed):
   - raw reads: 256 of 512 B, 128 of 4 KiB and 64 of 16 KiB a command, each kind 4 MiB from the last, so the
     stick's own cache does not help. The 4 KiB reads go three times: first with their packets moved by the main
@@ -327,7 +370,7 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
   - writes into a scratch file, `/FLUTTER.TMP` (1 MiB, made contiguous with `f_expand`): 128 of 4 KiB, then 32 of
     16 KiB;
   - the file read back in 16 KiB and checked byte for byte, then deleted.
-  Nothing else is written; the masters in `/LOOPS` are only listed. Each phase logs its rate, its mean and longest
+  Nothing else is written; the masters are only listed. Each phase logs its rate, its mean and longest
   command, and a histogram of the commands' times (under 1, 2, 5, 10, 20, 50, 100 ms, more). It also logs where its
   packets' time went, who moved them, and a histogram of the packets' times (`plat_drive_timing`). The row then shows
   "R *read* W *write* KB/S", at 16 KiB a command. Commands run for 8 ms of each pass of the main loop, so the audio
@@ -587,14 +630,19 @@ and no click going round the echo. The sum is clamped to 24 bits; a limiter come
 | The effects' state, the reverb's block, the chorus's and the flanger's lines (1,024 + 512 int16; fx.c's bss) | 5.2 KiB | RAM |
 | The tapes' waveforms for EDIT: 16 slots × 228 columns, a peak and an RMS byte each (the decks' tapes', then the last looked at) | 7.1 KiB | RAM |
 | FatFs (`FF_FS_TINY`), long-name buffer, the USB drive's buffers | ~2 KiB | RAM |
-| The stick's probe's buffer, a 16 KiB command (`app/drive.c`; M1's first stage only) | 16 KiB | pool |
+| The stick's probe's buffer, a 16 KiB command (`app/drive.c`; M1's first stage only); Make dub's while the library runs (never both): a page of the master, two of the dub, the master's map of 1,024 words (`app/dub.c`) | 16 KiB | pool |
 | Staging buffer for converting a master's pages: 9 sectors, a page of mono 16-bit however it falls (`app/stick.c`) | 4.5 KiB | pool |
 | Bitmap of the dub filling in (one at a time) | 4 KiB | pool |
-| The library (`stick.c`): 64 masters' headers and labels, their fast-seek maps (a 4 KiB pool), the folders' names, the scan's path and folders; the rack (64 tapes, their loops); EDIT's zoomed view being read off the stick | ~12 KiB | RAM |
+| The library's preview (`preview.c`, PLAY on its page): a ring of 4 pages of mono 16-bit, and its file's map (128 words) | 16.5 KiB | pool, RAM |
+| The library (`stick.c`): 64 tapes' headers, labels and ids, their fast-seek maps (a 4 KiB pool); the folder listed (400 entries, 8 KiB of names); the rack (64 tapes, their loops); EDIT's zoomed view being read off the stick; Make dub's state, its two half-band filters (`dub.c`, 1.6 KiB) | ~23 KiB | RAM |
 | The output recorder's ring, 16-bit stereo, riding out the stick's write stalls (sized by M1: 64 KiB is 0.37 s) | ~64 KiB | pool |
 
-**The library build (M2, 64 masters), measured:** 400 KiB of the 464 (RAM code 5 KiB, RAM 63, pool 333), 64 KiB
-free past the spare; the image 816 KB with seven loops. The library adds 16.7 KiB (16 masters: 9.9).
+**The Make dub build (M2), measured:** 411 KiB of the 464 (RAM code 5 KiB, RAM 73, pool 333), 53 KiB free past the
+spare; the image 196 KB, with no loops in it. The library adds 27 KiB, 8.8 of them the folder listed, 1.6 Make dub
+(the library page build before it: 409 KiB, the image 188 KB; the first M2 build, the rack filled at once with 64
+masters, 16.7; with 16, 9.9). With the library on the stick's top, its popups and its 15 px font (2026-12-13): the
+same RAM, 53 KiB free, the image 198 KB. With the preview: 16.6 KiB more (the ring in the pool), 36 KiB free past
+the spare, the image 200 KB.
 
 **The flash build, measured:** 365 KiB of the packed budget's 464 (RAM code 5 KiB, RAM 48, pool 312), 91 KiB free
 past the 8 KiB kept spare; the image 867 KB of the 881 KB slot (`app_end` 0xDC000, §9), 701 KiB of it eight loops.
@@ -622,7 +670,7 @@ if the flash cache stalls the render while the USB host works.
 The FM-1's panel has 14 buttons (FX, SEL, ENV, LFO, EDIT, GLO, HOME, SAVE, ARP, SEQ, PLAY, REC, OCT−, OCT+), three
 encoders (SELECT, ALGO, PRESET), K1–K4, MASTER and 27 keys.
 
-**The flash build** (`app/app.c`; layout A of the canvas "flutter UI options", a private Claude artifact). The first
+**As built** (`app/app.c`; layout A of the canvas "flutter UI options", a private Claude artifact). The first
 build gave the keyboard four sets of tape controls, one set a deck; that proved confusing, so one tape is now
 selected and the controls are its:
 
@@ -710,21 +758,53 @@ selected and the controls are its:
   - MOTOR: the glide of play, pause and speed changes, 0 (at once) to 3.0 s a speed unit (0.5).
   - SPEED STEP: PRESET's and SPEED's, 0.01, 0.02, 0.05 (the default) or 0.10 a detent.
   - WAV LOOPS: ON (the default), a tape loads on its WAV's own loop points (§3), if it has them and the session
-    doesn't; OFF, on the whole tape. It acts as a tape loads: in the flash build, at the next start.
+    doesn't; OFF, on the whole tape. It acts as a tape goes on the rack.
   - CHANGE TAPE: AT ONCE (the default), SHIFT + SELECT's change as the knob rests; AT LOOP, a playing tape's waits
     for its loop to come round (CUED in place of its counter until then; a paused tape changes at once). Turning
     back to the loop playing calls a waiting change off.
   - ACCENT: the highlight colour (C_SEL: the selected cassette, the page, bars, ticks, the boot screen's name):
     orange (the default), amber, red, pink, violet, blue, cyan, green. Loaded before the boot screen is drawn.
   - USB PORT: COMPUTER (always, at a start), STICK, or STICK + TEST: the port a host for a stick (§3, the probe).
-    Never saved (D2). On STICK a stick's library goes on the rack as soon as it is mounted; on STICK + TEST its
-    speed is tested first (a scratch file written and deleted), the flash's loops on the rack meanwhile. Turned
-    between the two with a stick in, the test begins or stops. Its right side says what the port has: "A
-    computer's, every start", looking for a stick, "Reading /LOOPS", "3 tapes on the rack" (or "No WAVs in
-    /LOOPS"), testing its
-    speed, the result ("R 612 W 405 KB/S"), or what went wrong (no FAT file system, would not start, not a stick,
-    gone).
-- **SAVE held a second** saves the debug log to the flash (§8.2).
+    Never saved (D2). On STICK the rack is the stick's as soon as it is mounted, empty till SAVE's page puts WAVs on
+    it; on STICK + TEST its speed is tested first (a scratch file written and deleted), its tapes off the rack
+    meanwhile. Turned between the two with a stick in, the test begins or stops. Its right side says what the port
+    has: "A computer's, every start", looking for a stick, "SAVE opens the library", "3 tapes on the rack", testing
+    its speed, the result ("R 612 W 405 KB/S"), or what went wrong (no FAT file system,
+    would not start, not a stick, gone).
+- **SAVE: the library page**, in place of the tapes (§3; the top line says LIBRARY, and the folder listed on the
+  right): a row an entry, 10 at once (21 px, in FONT_S, Barlow 15 px: FONT_T's 10 px was too small to read at a
+  glance), a scroll bar beside them. It opens on the stick's top. The first row is "..", up (the top has none); then
+  the folder's folders (their names and "/", grey), then its WAVs (their names, no ".wav") and other sound files
+  (dim, their ".mp3" kept), each by name. A WAV on the rack shows its place there on the right (RACK 5), in the
+  accent. SELECT picks a row (the chosen one in the accent, a bar beside it); **SEL** goes into a folder (or up, on
+  ".."), puts a WAV on the rack after the tapes on it, or takes one on it off (refused while a deck plays it: TAPE 2
+  PLAYS IT / PAUSE IT FIRST); **OCT−** goes up a folder, the cursor on the one come out of. **OCT+** makes a dub of the WAV (§3, Make
+  dub): the last two rows ask, its master's label over the speed (15 IPS 44100 HZ 5.3 MB, with < and > where SELECT
+  can turn), SELECT choosing, SEL making it, OCT− (or OCT+) not. While it is made its master's row says how far (DUB
+  42%), the foot too, OCT+ twice stops it, and the rest of the page works on; once made it goes on the rack (DUB MADE:
+  RACK 6). The foot says how to use the page, and how many tapes the rack has (SEL: ON/OFF  OCT+: DUB  RACK 5/64).
+  A refusal (a file not added or not taken off, no dub, a folder not opened) takes the last three rows until the
+  next turn or press on the page: what and to which file (NOT ADDED: VINYL), why in red with a red bar (MP3 INSIDE
+  THE WAV, 32-BIT FLOAT, IN TOO MANY PIECES, THE RACK IS FULL...), and what to do (CONVERT IT TO A PCM WAV), the
+  chosen row scrolled above it; the log has it, and the screen reader says it. Checked as it is chosen: the listing
+  reads names only, so a folder of hundreds lists as fast as one of ten.
+  With no stick, or none mounted yet, the page says so (NO STICK, GLO: USB PORT TO STICK); a folder with nothing to
+  list says that, its ".." still there (NO WAVS ON THE STICK: PUT YOUR WAVS ON IT ON A COMPUTER; NO TAPES YET: OCT+
+  ON A WAV MAKES A DUB). SAVE again, GLO
+  or a page's button closes it (and a dub being asked for with it, and a preview; one being made goes on); PRESET,
+  SHIFT + SELECT, SHIFT + PLAY and the keys work on meanwhile (K1–K4 and ALGO do nothing there). SAVE and the page's
+  three buttons are lit while it shows.
+  **PLAY** there plays the WAV under the cursor, to hear it before it goes on the rack (`preview.c`): from its start,
+  round again at its end, mixed in after the tapes and effects at a deck's LEVEL 80, linearly interpolated from its
+  rate to 44.1 kHz, its row saying PLAYING, PLAY lit and the foot PLAY: STOP. Then each WAV the cursor rests on
+  (300 ms) plays in its place, a folder silent, one that will not play saying why (NOT PLAYED, as a refusal does);
+  PLAY again, or the page closed, stops it. Starts and stops fade over 6 ms. Its pages are read as a tape's are
+  (`sk_page`, into a map of its own, `SK_PRE`, so a dub being made goes on), into a ring of four, as the stick has
+  time: before a dub's and the waveforms' reads, after the engine's; a page not there in time holds it, silent
+  (counted: "frames held" in the log).
+- **SHIFT + SAVE** saves the debug log to the flash instead (§8.2). (SAVE held a second did, until 2026-12-13: on the
+  device, a press held while the page was slow to show saved the log instead of opening it. SAVE now acts as it is
+  pressed.)
 - **The boot screen:** FLUTTER in orange, its letters spaced out, over a cassette the size of a deck's (drawn by the
   same function), and BETA under it, small and grey (D7), through fm1-base's splash hook (`APP_SPLASH`) as the FM-1 starts, before the engine. Once the main
   loop runs, its hubs turn for 2.5 s (the motor gliding up to speed over 0.6 s), then the UI. Any control (a press, a
@@ -793,9 +873,10 @@ selected and the controls are its:
     plan has room for one. M1's measurements of real sticks decide between 44.1 and 22.05 kHz for a file, and
     whether two can record at once.
   - Later: undo on a tape (the loop as it was, its old pages kept), renaming a file.
-- **SAVE** opens the library: load a master or a tape, make a dub, new tape, bounce.
-- **The rack** (in the flash build, its loops; on the stick, to come): the tapes loaded, more than the four decks,
-  one list for them all; any deck takes any of them, on the fly.
+- **SAVE's library page** (built: the stick's folders, `/TAPES`, the rack and Make dub, above) to do more: new tape, bounce.
+- **The rack** (the stick's WAVs chosen on SAVE's page, and the dubs made; a developer's build: its loops while no stick is in): the
+  tapes loaded, more than the four decks, one list for them all; any deck takes any of them, on the fly. It starts
+  empty, as do the decks.
   - **SHIFT + SELECT** turns the selected deck's tape through the rack (SELECT the deck, SHIFT + SELECT the tape on
     it; ALGO keeps the sets), and **CHANGE TAPE** says when it changes (§6).
   - The deck keeps its own settings (speed, level, filter, sends, character) and plays on; the new tape starts on
@@ -805,8 +886,9 @@ selected and the controls are its:
   - **How many:** 64 (`RACK_MAX`). A tape not playing is ~120 bytes on the stick (its label, header, loop points
     and where its file lies). EDIT's waveforms (456 bytes each) are kept for 16 tapes: the decks' first, then
     every tape's if they all fit, else the ones last looked at, the longest ago making room, read again when
-    wanted. The flash build holds what fits in the image (~64 s of loops at 22.05 kHz, §9).
-  - Filled from the library (a file, or a folder's WAVs at once); in the flash build, its loops.
+    wanted. A developer's build holds what fits in the image (~64 s of loops at 22.05 kHz, §9).
+  - Filled from the library a file at a time, in the order chosen (a folder's WAVs at once: perhaps later). A deck
+    with no tape says NO TAPE; SHIFT + SELECT on it starts from the rack's first tape (turned back: its last).
 - **Screen:** a recording deck's shell red, the top line showing the drive's load. Earlier draft: the loops as
   waveform rings turning past a head, kept as a possible view.
 - **Look: retro but plain.**
@@ -827,7 +909,7 @@ selected and the controls are its:
 ## 8. Testing
 
 - `sh tests/run_tests.sh` (any Linux/WSL with a C compiler) builds `tests/tape_test.c` under ASan/UBSan
-  (float-cast-overflow too) and runs it: 70 checks.
+  (float-cast-overflow too) and runs it: 73 checks.
   - Playback bit-exact at speed 1, backwards, at ½, and round a loop inside a tape.
   - The splice's crossfade; a seek to a page not yet loaded (no dropout, the head lands where it was sent), and
     one landing a few samples from its page's end, each way (the next page in first). A change at once onto a loop
@@ -851,6 +933,12 @@ selected and the controls are its:
   build/tests/render in.wav out.wav loops=4 tape_rate=22050 worn=3 wear=0.7 wow=0.5 flutter=0.4 age=0.3 echo=0.5 verb=0.6
   build/tests/render in.wav stop.wav speed=-0.5 motor=1.5 stop_at=6 seconds=10 verbose=1
   ```
+- `tests/wav_test.c` (the same script runs it) checks `app/wav.h`: library WAVs' headers taken and refused, their
+  frames made mono 16-bit through pieces of any size, a byte's sector through a fast-seek map; the tapes the FM-1
+  writes (lengths round a page's edge, with a loop and without) read back as a library WAV, their tail a JUNK chunk to
+  the page's end; and the half-band that halves a rate: its length, its impulse response where it falls, tones at
+  0.1 and 0.2 of the rate kept within 0.01 dB and at 0.3 and 0.4 down 65 dB or more, a full-scale step held to 16
+  bits.
 
 ### 8.1 The host simulator
 
@@ -858,6 +946,17 @@ fm1-base builds the whole firmware for the PC (`sh tools/build.sh --host`: `app/
 script of presses, keys, knob turns and waits, and writes the audio to a WAV, the screen to PNGs and the lights as
 text (fm1-base's `host/plat_host.c` lists the commands). The debug log goes to stderr there. Every change is run
 there before it goes on the device.
+
+`sh tests/run_host_tests.sh` builds it and runs flutter's suites, each a script in `tests/host/` over a stick image
+that `tests/host/stick_img.c` makes with FatFs (its masters ramps, frame i's sample (i × 7) & 0x7FFF, so the
+simulator build checks every page it reads): **drive** (the USB PORT row, the speed test, pulled out, no file system:
+10 checks), **library** (masters onto the rack and refused, played off the stick, EDIT's zoom, STICK + TEST: 49),
+**rack** (`rack_full.py`: 71 masters in folders, the rack filled to 64, tapes taken off under playing decks: 66) and
+**dub** (Make dub at each speed, stopped, pulled out: 70; then `tests/host/stick_check.c` reads the image back: every
+dub against its master's ramp halved in doubles, every cluster in one file, the masters untouched). A suite passes
+when every `expect` in it says ok. `sh tests/run_host_tests.sh screens` makes the manual's screenshots
+(`app/docs/img`) on a stick of demo loops made from sines and noise (`stick_img demo`), so no one's own audio is in
+them; `tests/host/png_pack.py` deflates them (~100 KB for the fifteen).
 
 ### 8.2 The debug log
 
@@ -873,9 +972,8 @@ there before it goes on the device.
 - **Read it over USB:** the firmware has a USB serial port beside USB MIDI (`usb_console`). `python
   tools/flutter_log.py` finds it, prints the whole ring, then follows it, and writes a copy to `local/logs/`. Commands
   (typed, or `--cmd`): help, stat, decks, log, saved, save, clear.
-- **Saved to the flash** (store object OBJ_LOG, which a power-off keeps): the newest 3.7 KB when SAVE is held a
-  second or the console says `save`, and by itself at the first start after a crash. The console's `saved` prints
-  it.
+- **Saved to the flash** (store object OBJ_LOG, which a power-off keeps): the newest 3.7 KB on SHIFT + SAVE or
+  when the console says `save`, and by itself at the first start after a crash. The console's `saved` prints it.
 - The platform's own records are on too: its crash history and debug stats (`crash_history`, `debug_stats`; read
   with fm1-base's `tools/fm1_remote.py crashes` and `stats`). flutter adds its dropouts, the streamer's gap, the
   worst load and whether decks play to the stats.
@@ -884,13 +982,15 @@ there before it goes on the device.
 
 - **M0, done:** the engine, the send effects, the tests and the render tool; this design.
 - **The flash build (on the device):** the engine on loops kept in the firmware (up to sixteen, the rack, §6), so
-  the sound, the controls and the screen can be tried before the USB drive exists.
+  the sound, the controls and the screen can be tried before the USB drive exists. Since the library page
+  (2026-12-11) the firmware has no loops: they are a developer's option, built in only when `local/dev_loops.h`
+  (`make_loops.py`'s output) is there, for working without a stick.
   - `fm1.toml`'s `app_end` 0xDC000 makes the app's slot 881 KB (581 KB before), ending where the app's store objects
     begin, so the settings stay where they were (fm1-base's staging, the crash history and the stats are above it).
     That holds ~64 s of loops: `make_loops.py --total 64` shares it among them.
   - `tools/make_loops.py` cuts each loop from your own WAV files: where the sound is steadiest, with the loop point
     crossfaded in, mono at 22.05 kHz, as IMA ADPCM pages (4:1) that decode on their own. Its output
-    (`local/loops.h`) is your audio, so it stays out of git; without it the decks are empty.
+    (`local/dev_loops.h`) is your audio, so it stays out of git; without it the decks are empty.
   - A WAV's own loop (its `smpl` chunk's first) comes with it, as `FL_WAV_LOOP` in samples of the excerpt: the
     excerpt starts 0.4 s before it (its crossfade ahead of the loop, so the loop is the file's sound as it was), and
     the tape starts on it when WAV LOOPS is on. A `loops.h` made before this has none (`FL_WAV_LOOPS` undefined).
@@ -921,13 +1021,50 @@ there before it goes on the device.
   - **Then, in the simulator (2026-12-11):** 64 masters, and the folders in `/LOOPS`: a stick with 71 in four
     folders and the top (and a hidden folder, and one four deep): the first 64 taken, sorted by folder then name,
     read a file a pass (no dropout meanwhile); EDIT's waveforms in 16 slots, deck 1 turned through 16 tapes (17
-    read, the oldest making room); pulled out mid-reading, the reading called off. Still to do: the library screen
-    (browsing past the rack, a folder's WAVs at once), dubs and `/TAPES`, and the ring screen.
+    read, the oldest making room); pulled out mid-reading, the reading called off. On the device: four decks off
+    the stick with no dropout, deck 3 turned through 15 of the 64, START and END turned on a master; but a paused
+    deck at its loop's start, END turned, counted dropouts (its Hermite's sample before the head is round at the
+    loop's end, a page that took milliseconds to come): the engine now counts only what is heard (`test_still_edge`).
+  - **The library page (2026-12-11, in the simulator):** the rack no longer filled at once, nor anything built in
+    (asked for: you choose what goes on it). The rack starts empty; SAVE's page lists `/LOOPS` a folder at a time,
+    and SEL puts a WAV on the rack or takes it off (§3, §6). A stick with 71 WAVs in folders: the rack filled to
+    64 from five folders, the 65th refused; a tape taken off while a deck played the one after it (that deck on,
+    its place one down), refused while a deck played it, a paused deck's emptied; the maps closing up; pulled out,
+    the decks emptied.
+  - **Make dub and `/TAPES` (2026-12-12, in the simulator):** OCT+ on a WAV makes a dub of it in `/TAPES` at 15, 7½ or
+    3¾ ips (§3), the library's top then listing `/LOOPS` and `/TAPES`. A test stick with five masters: dubs at each speed
+    of mono 16-bit, stereo 16-bit and stereo 24-bit 48 kHz masters, one in too many pieces for the rack, one at
+    22.05 kHz (7½ ips its slowest), one while a deck played another dub (no dropout), one named " 2", one stopped half
+    way (deleted), one cut short by pulling the stick out (only `DUB.TMP` left, made over by the next). Read back off
+    the image after (a checker with FatFs): every dub one piece, a whole number of pages, its header as D3 has it, its
+    samples as the master's ramp halved in doubles has them (off by 0), its loop its master's scaled; every cluster of
+    the volume in one file or folder (none shared, none lost); every file outside `/TAPES` as a fresh image has it.
+    The simulator's begun transfers end on its clock, which stands still within a frame, so a wait for one (before
+    FatFs) never ends if the stick's commands are given a time: these runs give them none, as the other library
+    tests do. Still to do: the ring screen.
+  - **The stick's top, and refusals that say what to do (2026-12-13):** on the device the first library opened on a
+    stick whose `/LOOPS` held WAVs with MP3 inside (format 0x55), listed and then refused with only NOT 16/24-BIT
+    PCM. A required folder would confuse, so the library opens on the stick's top and any WAV outside `/TAPES` is a
+    master; other sound files are listed (dim), and a file refused gets the three-row popup (§6) with why and what to
+    do. The library's text went from FONT_T (10 px) to FONT_S (15 px), 10 rows. SAVE held (the log) became SHIFT +
+    SAVE. In the simulator: the masters stick's top (a 32-bit float WAV, MP3 inside a WAV, an MP3, a WAV) each refused
+    with its popup, for the rack and for a dub, the popup gone on a turn; the other suites through `LOOPS/` from the
+    top.
+  - **The preview (2026-12-13):** PLAY on the library page plays the WAV under the cursor (§6), asked for on the
+    device. In the simulator: a 1 s WAV played round, 55 pages read and none late, every page its ramp; the cursor
+    onto an MP3-inside WAV (stopped; at rest, NOT PLAYED) and back (played again); a master played while a dub of it
+    was made (none late, the dub checked after as before); the rack suite's PLAY on the page (a deck paused) moved
+    off it.
 - **M3, four decks:** the character pages, the effects, the mixer. RAM code if the render stalls.
 - **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT; sessions on the stick.
 - **M5, release:**
   - The SD card as a drive.
-  - Manual and site.
+  - Manual and site. **Drafted (2026-12-12):** `app/docs/MANUAL.md` (for players: what you need, the library and
+    Make dub, the decks, the pages, the keys, the settings, what is written on the stick, troubleshooting) with the
+    simulator's screenshots, and the site's front page `app/site/landing.md`, where fm1-base's `make_site.py` looks for
+    them; `fm1.toml` has the site's `install`, `site` and `screenshot` for firmware.json (substatica.github.io/flutter-fm1,
+    not published: the repository is private). `make_site.py` also wants the browser emulator's build (`emu/app.wasm`),
+    which flutter does not have yet (next item).
   - The browser emulator, with a RAM-backed drive.
   - Release.
 - **Later:** a computer's audio as a source (with the SD card, D5); a voice on the keys (D5); a hub with a stick

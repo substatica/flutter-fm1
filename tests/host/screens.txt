@@ -1,0 +1,204 @@
+# (tests/run_host_tests.sh screens: STICKIMG is stick_img's demo stick; the shots are copied to app/docs/img)
+# The manual's screenshots (app/docs/MANUAL.md). The demo stick's top: Drums/ (Beat 120, Beat 90), Field/ (Waves),
+# Bells, Drone, Pad (its loop 1 s to 7 s), Pulse, Vinyl (MP3 inside). The boot screen, the empty decks; the USB PORT
+# row to STICK, the stick in; SAVE's page: Bells, Drone, Pad and Pulse onto the rack, Vinyl refused, Beat 120 and
+# Beat 90 onto the rack, Pad played (PLAY: the preview), a dub of Pad at 7.5 ips asked for and made (TAPES/ made); the decks loaded (Pad, Bells,
+# Beat 90, Drone), played, their speeds and the pages' dials turned; the pages, EDIT and its zoom, SHIFT held, the
+# settings, TAPES.
+wait 1300
+shot screen-boot.png
+wait 1500
+shot screen-empty.png
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+turn K1 1
+wait 100
+usbh stick STICKIMG
+wait 600
+expect rack_stick 1
+expect lib_state 2
+shot screen-usb.png
+tap GLO
+wait 200
+tap SAVE
+wait 300
+expect lib_on 1
+expect lib_rows 7
+turn SELECT 2
+wait 60
+tap SEL
+wait 150
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+expect rack 4
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+expect lib_pop 1
+expect rack 4
+wait 2000
+shot screen-refused.png
+turn SELECT -6
+wait 60
+expect lib_pop 0
+tap SEL
+wait 400
+expect lib_rows 3
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+turn SELECT 1
+wait 60
+tap SEL
+wait 150
+expect rack 6
+tap OCT-
+wait 400
+expect lib_cur 0
+turn SELECT 4
+wait 2000
+shot screen-library.png
+tap PLAY
+wait 600
+expect pv_play 1
+shot screen-preview.png
+tap PLAY
+wait 100
+expect pv_on 0
+tap OCT+
+wait 100
+expect dub_state 1
+turn SELECT 1
+wait 100
+expect dub_sh 1
+shot screen-dub.png
+tap SEL
+wait 20
+expect dub_state 2
+shot screen-dub-making.png
+wait 1500
+expect dub_made 1
+expect rack 7
+expect lib_rows 8
+expect lib_cur 5
+tap SAVE
+wait 200
+key 0 down
+turn SELECT 3
+wait 600
+key 0 up
+wait 300
+expect deck1_tape 3
+turn SELECT 1
+wait 100
+key 0 down
+turn SELECT 1
+wait 600
+key 0 up
+wait 300
+expect deck2_tape 1
+turn SELECT 1
+wait 100
+key 0 down
+turn SELECT 6
+wait 600
+key 0 up
+wait 300
+expect deck3_tape 6
+turn SELECT 1
+wait 100
+key 0 down
+turn SELECT 2
+wait 600
+key 0 up
+wait 300
+expect deck4_tape 2
+key 0 down
+tap PLAY
+key 0 up
+wait 100
+turn PRESET -30
+wait 100
+turn SELECT -2
+wait 100
+turn PRESET -4
+wait 100
+turn SELECT -1
+wait 100
+turn K3 -24
+wait 100
+turn K4 12
+wait 2500
+expect deck1_under 0
+expect deck2_under 0
+expect deck3_under 0
+expect deck4_under 0
+expect io_errors 0
+shot screen-playing.png
+tap ENV
+wait 100
+turn K1 8
+turn K2 6
+turn K3 15
+turn K4 10
+wait 400
+shot screen-tape.png
+tap FX
+wait 100
+turn K1 20
+turn K2 15
+wait 400
+shot screen-fx.png
+tap EDIT
+wait 600
+shot screen-edit.png
+turn K2 -20
+wait 600
+shot screen-zoom.png
+wait 2500
+tap HOME
+wait 2000
+key 0 down
+wait 100
+shot screen-shift.png
+key 0 up
+wait 100
+tap GLO
+wait 200
+turn SELECT -20
+wait 200
+shot screen-settings.png
+tap GLO
+wait 200
+tap SAVE
+wait 300
+turn SELECT -10
+wait 60
+turn SELECT 2
+wait 60
+tap SEL
+wait 400
+expect lib_rows 2
+turn SELECT 1
+wait 100
+shot screen-tapes.png
+tap SAVE
+wait 300
+expect deck1_under 0
+expect deck3_under 0
+expect io_errors 0
+expect sk_errors 0

@@ -1,0 +1,36 @@
+# (tests/run_host_tests.sh: STICKIMG is stick_img's drive stick, BLANKIMG 8 MiB of zeros)
+# the stick's probe: the settings page's USB PORT row to STICK, a stick with /LOOPS plugged in, its test, pulled out,
+# the row back to COMPUTER; and a stick with no file system
+wait 2700
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+shot d1-usb-row.png
+expect usbh 0
+turn K1 2
+wait 100
+expect usbh 1
+shot d2-looking.png
+usbh stick STICKIMG
+wait 300
+expect usbh 3
+expect drive 1
+shot d3-testing.png
+wait 4000
+shot d4-done.png
+expect drive_writes >2047
+expect drive_reads >3000
+usbh unplug
+wait 200
+expect usbh 1
+expect drive 0
+shot d5-gone.png
+usbh stick BLANKIMG
+wait 300
+expect drive -5
+shot d6-nofs.png
+turn K1 -2
+wait 200
+expect usbh 0
+shot d7-computer.png

@@ -12,8 +12,8 @@ $CC $FLAGS -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recove
     -lm -o build/tests/tape_test 2>/dev/null ||
     $CC $FLAGS tests/tape_test.c $SRC -lm -o build/tests/tape_test   # (no sanitizers on this compiler)
 $CC $FLAGS tests/render.c $SRC -lm -o build/tests/render
-$CC $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all tests/wav_test.c -o build/tests/wav_test 2>/dev/null ||
-    $CC $FLAGS tests/wav_test.c -o build/tests/wav_test
+$CC $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all tests/wav_test.c -lm -o build/tests/wav_test \
+    2>/dev/null || $CC $FLAGS tests/wav_test.c -lm -o build/tests/wav_test
 build/tests/tape_test
 build/tests/wav_test
 echo "render tool: build/tests/render IN.wav OUT.wav [name=value ...]"

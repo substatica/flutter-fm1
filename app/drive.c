@@ -2,8 +2,9 @@
  * Copyright (C) 2026 flutter contributors */
 /* The stick's probe (docs/DESIGN.md §3, M1's first stage). The settings page's USB PORT row makes the port a host
  * (STICK, or STICK + TEST) or a device again (COMPUTER). It is never saved: every start is a device, so the FM-1 can
- * always be updated. A stick found is named, sized and mounted; then on STICK its library goes on the rack at once
- * (lib_stick, M2), and on STICK + TEST its /LOOPS is listed and its speed measured first:
+ * always be updated. A stick found is named, sized and mounted; then on STICK the rack is its library's at once (empty,
+ * till SAVE's page puts WAVs on it: lib_stick, M2), and on STICK + TEST its top is listed and its speed measured
+ * first:
  *   - raw reads of 512 B, 4 KiB (a page) and 16 KiB a command, from five places 4 MiB apart. The 4 KiB reads go
  *     three times: first with their packets moved by the main loop (as felucca-bsp's first stage did), then, as in
  *     every other phase, by USB0's interrupt (its second stage), to compare; and then begun and left going
@@ -14,8 +15,9 @@
  *   - that file read back in 16 KiB and checked byte for byte, then deleted.
  * A stick's start is logged step by step (plat_drive_trace), and one that will not start is tried again, slowly
  * (felucca-bsp's second way: a NODRIVE, "another way next"), so a stick that fails says where.
- * Turned between STICK and STICK + TEST with a stick in, the test begins (its library off the rack until it ends) or
- * stops (the library on). Nothing else on the stick is written: the masters in /LOOPS are only read. Each command is timed, and each phase
+ * Turned between STICK and STICK + TEST with a stick in, the test begins (its tapes off the rack until it ends) or
+ * stops (the rack its library's again, empty). Nothing else on the stick is written (but dubs, dub.c, in /TAPES): its
+ * WAVs are only read. Each command is timed, and each phase
  * logs its rate, its mean and longest command, and how long the commands took (a histogram). A command blocks until
  * the stick answers (but the begun ones), so a pass of the main loop runs commands for DRV_SLICE_MS and leaves the
  * rest to the screen and the streamer. While the port is a host there is no serial log: its lines wait in the ring,
@@ -60,7 +62,7 @@ static void drv_say(const char *s)              /* the row's line (a moment's me
     for (i = 0; s[i] && i < sizeof drv.status - 1u; i++)
         drv.status[i] = s[i];
     drv.status[i] = 0;
-    ui.redraw_cfg = 1;
+    ui.redraw_cfg = ui.redraw_lib = 1;
 }
 
 static uint8_t drv_byte(uint32_t o) { return (uint8_t)(o * 7u + (o >> 9) * 31u + 0x5Au); }   /* the file's pattern */
@@ -83,7 +85,7 @@ static void drv_settle(void)                    /* a read begun: waited for (drv
     drv.begun = 0;
 }
 
-static void drv_stop(void)                      /* the test stopped, the stick unmounted, the flash's loops back */
+static void drv_stop(void)                      /* the test stopped, the stick unmounted, its tapes off the rack */
 {
     drv_settle();
     lib_gone();
@@ -106,7 +108,7 @@ static void drv_switch(int on)                  /* the row: the port a host for 
         drv.on = (uint8_t)on;
         if (!drv.mounted)
             return;
-        if (on == 2) {                          /* the stick in: its test now, the flash's loops on the rack meanwhile */
+        if (on == 2) {                          /* the stick in: its test now, its tapes off the rack */
             lib_gone();
             drv.bad = drv.sbad = 0;
             drv_say("Testing its speed");
@@ -162,24 +164,24 @@ static void drv_fail(const char *what)
     drv.phase = DP_IDLE;
 }
 
-/* /LOOPS listed: the first dozen by name and size, then how many and how big (the masters are never written) */
+/* the stick's top listed: the first dozen by name and size, then how many and how big (its WAVs are never written) */
 static void drv_list(void)
 {
     static DIR d;
     static FILINFO fi;
     uint32_t n = 0, kb = 0;
-    if (f_opendir(&d, PLAT_DRIVE_PATH "/LOOPS") != FR_OK) {
-        dbg_log("stick: no /LOOPS folder");
+    if (f_opendir(&d, PLAT_DRIVE_PATH "/") != FR_OK) {
+        dbg_log("stick: its top not opened");
         return;
     }
     while (n < 1000u && f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
         if (n < 12u)
-            dbg_log("stick /LOOPS: %s%s, %u KiB", fi.fname, fi.fattrib & AM_DIR ? "/" : "", (uint32_t)(fi.fsize >> 10));
+            dbg_log("stick /: %s%s, %u KiB", fi.fname, fi.fattrib & AM_DIR ? "/" : "", (uint32_t)(fi.fsize >> 10));
         kb += (uint32_t)(fi.fsize >> 10);
         n++;
     }
     f_closedir(&d);
-    dbg_log("stick /LOOPS: %u entries, %u KiB", n, kb);
+    dbg_log("stick /: %u entries, %u KiB", n, kb);
 }
 
 /* The stick's start, step by step (plat_drive_trace: felucca-bsp's events, as usb_host.c describes them), into the log:
@@ -365,28 +367,21 @@ static void drv_found(void)                     /* USBH_MSG_DRIVE: named, sized,
         drv_ready();
 }
 
-static void drv_ready(void)                     /* a stick in, untested (STICK): its library read onto the rack */
+static void drv_ready(void)                     /* a stick in, untested (STICK): the rack its library's, empty at first */
 {
-    if (rack_stick || lib_reading)
-        drv_library();
-    else {
-        drv_say("Reading /LOOPS");
+    if (!rack_stick)
         lib_stick();
-    }
+    drv_library();
 }
 
-static void drv_library(void)                   /* the library read (lib_tick): the row says how many (STICK) */
+static void drv_library(void)                   /* the row says what the library has (STICK) */
 {
     char t[26];
     uint32_t n;
-    if (drv.on != 1u)                           /* (STICK + TEST: the row keeps the test's result) */
+    if (drv.on != 1u || !rack_stick)            /* (STICK + TEST: the row keeps the test's result) */
         return;
-    if (lib_reading) {
-        drv_say("Reading /LOOPS");
-        return;
-    }
-    if (!rack_stick) {
-        drv_say("No WAVs in /LOOPS");
+    if (!rack_n) {
+        drv_say("SAVE opens the library");
         return;
     }
     n = cat_u(t, 0, sizeof t, rack_n);          /* "3 tapes on the rack" */
@@ -432,7 +427,7 @@ static void drv_done(void)                      /* the test's end: the file gone
     }
     app_say("STICK SPEED", t);
     drv_say(t);
-    lib_stick();                                /* (M2: its library's masters onto the rack) */
+    lib_stick();                                /* (M2: the rack its library's, empty) */
 }
 
 static void drv_end_phase(void)                 /* a phase's line in the log, and the next phase begun */
@@ -641,7 +636,9 @@ static void drv_tick(void)
     int m = plat_usb_host_msg();
     if (m != USBH_MSG_NONE)
         drv_msg(m);
-    lib_tick();                                 /* (the library being read: a file a pass) */
+    lib_tick();                                 /* (a folder of the library being listed: a few ms a pass) */
+    dub_tick();                                 /* (a dub made: named; failed: its file deleted) */
+    pv_tick();                                  /* (the library's preview: the cursor's WAV played) */
     if (drv.phase == DP_LIST) {
         drv_list();
         drv_phase(DP_R512);

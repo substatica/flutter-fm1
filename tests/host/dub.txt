@@ -1,0 +1,222 @@
+# (tests/run_host_tests.sh: STICKIMG is stick_img's dub stick, checked after by stick_check)
+# Make dub (M2): a stick with five masters in LOOPS (two more refused for the rack); the port to STICK. SAVE's page
+# opens on the stick's top (LOOPS/, Float, MP3 inside, Root take, Song.mp3), SEL into LOOPS (.., Old takes/, Bass,
+# Drone C, Long take, Loop One, Low rate, Many pieces, Rain): Rain at 7.5 ips, played (PLAY) while it is made (its loop
+# with it), onto the rack; Drone C at 3.75 ips while deck 1 plays the first dub; Many pieces (too many for the rack) at
+# 15 ips; Low rate (22.05 kHz: 7.5 ips at most); Rain at 7.5 again (" 2"); Long take stopped half way (deleted); the
+# top and /TAPES listed, a dub off the rack and on again; Long take again, the stick pulled half way (DUB.TMP left);
+# the stick in again (the top listed: into LOOPS), Bass at 15 ips (DUB.TMP made over).
+wait 2700
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+turn K1 1
+wait 100
+usbh stick STICKIMG
+wait 500
+expect rack_stick 1
+expect lib_state 2
+expect lib_rows 5
+expect drive_writes 0
+tap GLO
+wait 200
+tap SAVE
+wait 300
+expect lib_on 1
+expect lib_cur 0
+tap SEL
+wait 400
+expect lib_rows 9
+expect lib_cur 0
+shot d0-loops.png
+turn SELECT 8
+wait 60
+tap OCT+
+wait 100
+expect dub_state 1
+expect dub_sh 0
+shot d1-ask.png
+turn SELECT 1
+wait 60
+expect dub_sh 1
+turn SELECT 5
+wait 60
+expect dub_sh 2
+turn SELECT -1
+wait 60
+expect dub_sh 1
+shot d2-ask75.png
+tap SEL
+wait 20
+expect dub_state 2
+shot d3-making.png
+tap PLAY
+wait 1000
+expect pv_play 1
+expect pv_pages >10
+expect pv_under 0
+tap PLAY
+wait 100
+expect pv_on 0
+wait 1500
+expect dub_state 0
+expect dub_made 1
+expect dub_failed 0
+expect rack 1
+expect sk_errors 0
+shot d4-made.png
+turn SELECT -5
+wait 60
+tap OCT+
+wait 100
+expect dub_state 1
+expect dub_sh 1
+turn SELECT 1
+wait 60
+expect dub_sh 2
+tap SEL
+wait 50
+expect dub_state 2
+tap SAVE
+wait 200
+key 0 down
+turn SELECT 1
+wait 600
+key 0 up
+wait 300
+expect deck1_tape 1
+tap PLAY
+wait 3000
+shot d5-playing.png
+expect dub_made 2
+expect rack 2
+expect deck1_under 0
+expect io_errors 0
+expect sk_errors 0
+expect sk_ramp_bad 0
+tap SAVE
+wait 300
+turn SELECT 4
+wait 60
+tap SEL
+wait 200
+expect rack 2
+tap OCT+
+wait 100
+expect dub_state 1
+turn SELECT -5
+wait 60
+expect dub_sh 0
+tap SEL
+wait 1000
+expect dub_made 3
+expect rack 3
+turn SELECT -1
+wait 60
+tap OCT+
+wait 100
+turn SELECT 5
+wait 60
+expect dub_sh 1
+tap SEL
+wait 1000
+expect dub_made 4
+expect rack 4
+turn SELECT 2
+wait 60
+tap OCT+
+wait 100
+expect dub_sh 1
+tap SEL
+wait 1500
+expect dub_made 5
+expect rack 5
+turn SELECT -4
+wait 60
+tap OCT+
+wait 100
+turn SELECT -5
+wait 60
+expect dub_sh 0
+tap SEL
+wait 300
+expect dub_state 2
+expect dub_pct >0
+expect dub_pct <60
+shot d6-long.png
+tap OCT+
+wait 100
+expect dub_state 2
+tap OCT+
+wait 200
+expect dub_state 0
+expect dub_failed 1
+expect dub_made 5
+expect rack 5
+tap OCT-
+wait 200
+expect lib_rows 6
+expect lib_cur 0
+shot d7-top.png
+tap OCT+
+wait 100
+expect dub_state 0
+turn SELECT 1
+wait 60
+tap SEL
+wait 400
+expect lib_rows 6
+shot d8-tapes.png
+turn SELECT 1
+wait 60
+tap SEL
+wait 200
+expect rack 4
+tap SEL
+wait 200
+expect rack 5
+tap OCT-
+wait 200
+expect lib_cur 1
+turn SELECT -1
+wait 60
+tap SEL
+wait 400
+expect lib_rows 9
+turn SELECT 4
+wait 60
+tap OCT+
+wait 100
+tap SEL
+wait 300
+expect dub_state 2
+usbh unplug
+wait 300
+expect rack_stick 0
+expect dub_state 0
+expect deck1_loaded 0
+expect io_errors 0
+wait 500
+usbh stick STICKIMG
+wait 500
+expect rack_stick 1
+expect lib_state 2
+expect lib_rows 6
+expect lib_cur 0
+tap SEL
+wait 400
+expect lib_rows 9
+turn SELECT 2
+wait 60
+tap OCT+
+wait 100
+expect dub_state 1
+expect dub_sh 0
+tap SEL
+wait 1500
+expect dub_made 6
+expect dub_failed 2
+expect rack 1
+expect sk_errors 1
+shot d9-again.png
