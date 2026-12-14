@@ -369,9 +369,13 @@ static void dub_tick(void)
             (sk.w[SK_SRC].len * sk.w[SK_SRC].fb) >> 10, dub.nsec >> 1);
     why = rack_put("TAPES", name);
     if (!why) {
-        char v[24];
+        char v[32];
         n = cat(v, 0, sizeof v, "DUB MADE: RACK ");
-        cat_u(v, n, sizeof v, rack_n);
+        n = cat_u(v, n, sizeof v, rack_n);
+        if (rack_onto) {                        /* (and onto an empty deck) */
+            n = cat(v, n, sizeof v, ", TAPE ");
+            cat_u(v, n, sizeof v, rack_onto);
+        }
         app_say(v, sk.name[rack_n - 1u]);
     } else {
         dbg_log("dub: not on the rack (%s)", why);

@@ -37,25 +37,25 @@ w("expect rack 5"); w("expect rack_ok 1"); w("shot l2-breaks.png")
 w("tap OCT-"); w("wait 400"); w("expect lib_rows 17"); w("expect lib_cur 3"); cur[0] = 3
 w("shot l3-back.png")
 w("tap SAVE"); w("wait 200"); w("expect lib_on 0")
-# deck 1 onto tape 1 (from empty), deck 2 onto tape 3
-w("key 0 down"); w("turn SELECT 1"); w("wait 600"); w("key 0 up"); w("wait 300")
-w("expect deck1_tape 1")
+# the four decks filled as the first four went on the rack (Root 01, Root 02, Break 01, Break 02); deck 2 onto tape
+# 5 (Break 22), so Root 02 is on none
+w("expect deck1_tape 1"); w("expect deck2_tape 2"); w("expect deck3_tape 3"); w("expect deck4_tape 4")
 w("turn SELECT 1"); w("wait 100")
-w("key 0 down"); w("turn SELECT 3"); w("wait 600"); w("key 0 up"); w("wait 300")
-w("expect deck2_tape 3")
+w("turn K1 3"); w("wait 600"); w("wait 300")
+w("expect deck2_tape 5")
 w("tap PLAY"); w("wait 100"); w("turn SELECT -1"); w("wait 100"); w("tap PLAY"); w("wait 1500")
 w("expect deck1_under 0"); w("expect deck2_under 0"); w("expect sk_ramp_bad 0"); w("expect sk_ramp_ok >10")
 w("shot l4-decks.png")
 # off the rack: refused while deck 1 plays Root 01; Root 02 (on no deck) taken off, deck 2's tape one down
 w("tap SAVE"); w("wait 300")
 go(5); sel(200); w("expect rack 5")
-go(6); sel(200); w("expect rack 4"); w("expect rack_ok 1"); w("expect deck2_tape 2"); w("expect deck1_tape 1")
+go(6); sel(200); w("expect rack 4"); w("expect rack_ok 1"); w("expect deck2_tape 4"); w("expect deck1_tape 1")
 w("tap SAVE"); w("wait 200"); w("tap PLAY"); w("wait 800")   # deck 1 paused (it is selected; on the library
 w("tap SAVE"); w("wait 300")                                  # page PLAY is its preview's), the page again
-go(5); sel(200); w("expect rack 3"); w("expect deck1_loaded 0"); w("expect deck2_tape 1"); w("expect rack_ok 1")
+go(5); sel(200); w("expect rack 3"); w("expect deck1_loaded 0"); w("expect deck2_tape 3"); w("expect rack_ok 1")
 w("wait 500"); w("expect deck2_under 0"); w("expect sk_ramp_bad 0")
 w("shot l5-removed.png")
-sel(200); w("expect rack 4"); w("expect rack_ok 1")   # Root 01 again
+sel(200); w("expect rack 4"); w("expect rack_ok 1"); w("expect deck1_tape 4")   # Root 01 again (onto deck 1, empty)
 # fill it: the rest of Root (3 .. 12), Breaks (27 more), Funk (10), Alpha (8), then Zeta till full
 for row in range(7, 17):
     go(row); sel(80)
@@ -86,7 +86,7 @@ w("shot l6-full.png")
 w("expect sk_errors 0"); w("expect io_errors 0"); w("expect deck2_under 0")
 # the decks: deck 2 still plays; turn deck 1 to the last
 w("tap SAVE"); w("wait 200")
-w("key 0 down"); w("turn SELECT -1"); w("wait 600"); w("key 0 up"); w("wait 400")
+w("turn K1 70"); w("wait 600"); w("wait 400")
 w("expect deck1_tape 64")
 w("tap PLAY"); w("wait 1200"); w("expect deck1_under 0"); w("expect sk_ramp_bad 0")
 w("shot l7-last.png")

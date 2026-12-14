@@ -38,33 +38,33 @@ screen shows the four tapes as cassettes, empty (NO TAPE): the tapes come from a
    inside a WAV, don't play: they're listed, and choosing one says why and what to do.
 2. Plug the stick in (see Hardware), press **GLO**, turn SELECT to USB PORT and turn K1 to STICK.
 3. Press **SAVE** for the library: SELECT picks a row, **SEL** opens a folder or puts a WAV on the rack (its place
-   shows on the right; SEL again takes it off), **OCT−** goes back up. **PLAY** plays the WAV, to hear it first (and
-   then each one the cursor stops on, till PLAY again). A file it can't play gets a message in the last rows: why,
+   shows on the right; SEL again takes it off) and onto the first empty deck, so the first four fill the decks.
+   **OCT−** goes back up. **PLAY** plays the WAV, to hear it first (and then each one the cursor stops on, till PLAY
+   again). A file it can't play gets a message in the last rows: why,
    and what to do. SAVE again goes back to the tapes.
    - **OCT+** makes a dub of a WAV: a mono copy in the FM-1's own format, put in `TAPES` (at the stick's top), at
      15 ips (its own rate), 7½ ips (half: half the size, duller) or 3¾ ips (a quarter). SELECT picks the speed, SEL
      makes it, OCT− doesn't. It's made while you play (the row and the foot show how far; OCT+ twice stops it), then
      goes on the rack. A dub is named after its WAV ("Rain 7.5 ips.wav"). A file the rack refuses as being in too many
      pieces on the stick plays once dubbed.
-4. **SHIFT + SELECT** puts a tape from the rack on the selected deck, and **PLAY** plays it.
+4. **PLAY** plays the selected deck. **K1** (TAPE, HOME's first dial) puts another tape from the rack on it.
 
 One tape is selected (orange), and the controls are its:
 
 - **SELECT** picks the tape (on the settings page, a setting).
-- **SHIFT + SELECT** puts another tape from the rack on it: turn through them (the name shows on the cassette and
-  the top line), and the tape changes once the knob rests for about a third of a second. The deck plays on at its
-  own speed and settings, and each tape keeps its own start and end.
 - **PLAY** plays or pauses it. The PLAY light is green while it plays.
 - **PRESET** is its speed, up to ×2, and on through zero into reverse.
 - **K1–K4** turn its settings. A button brings up a page of them under the tapes (its light is on), four at a time;
   **ALGO** scrolls to a page's next four; ticks on the right show which you're on, and its name stays on the top
   line:
-  - **HOME:** level, speed, filter (turn left from OFF for a low-pass, right for a high-pass) and wobble (wow and
-    flutter together, from the tape's own up to seasick).
+  - **HOME:** its tape, then level, speed and wobble (wow and flutter together, from the tape's own up to
+    seasick). TAPE turns through the rack (the name shows on the cassette and the top line, its place on the dial),
+    and the tape changes once the knob rests for about a third of a second. The deck plays on at its own speed and
+    settings, and each tape keeps its own start and end.
   - **ENV**, TAPE: wow, flutter, age, saturation; ALGO goes on to damage (dropouts and snags).
   - **FX:** the tape's sends to the echo, the reverb, the chorus and the flanger (all 0: it plays dry). ALGO goes on
-    to its filter (HOME's, here too), the echo (time, feedback, tone, wobble), the reverb (size, damping), the chorus (rate, depth), then the
-    flanger (rate, depth, feedback); those are shared by all four tapes. The flanger is deepest with its send at
+    to its filter (turn left from OFF for a low-pass, right for a high-pass), the echo (time, feedback, tone,
+    wobble), the reverb (size, damping), the chorus (rate, depth), then the flanger (rate, depth, feedback); those are shared by all four tapes. The flanger is deepest with its send at
     full.
   - **EDIT:** the loop's start and end, and pan. The tapes give way to the selected tape's waveform, with the start
     and end marked on it and the tape outside them faded; while you turn the start or end it zooms in round it.
@@ -96,7 +96,7 @@ One tape is selected (orange), and the controls are its:
   LOOPS, CHANGE TAPE, the accent colour (orange, amber, red, pink, violet, blue, cyan or green), and USB PORT.
   - **WAV LOOPS** (on at first): a tape starts on its WAV's own loop points, if the WAV has them (a `smpl` chunk,
     as samplers and loop editors write). Off, it starts on the whole tape. It acts as a WAV goes on the rack.
-  - **CHANGE TAPE**: AT ONCE (the default), SHIFT + SELECT changes the loop as the knob rests. AT LOOP, a playing
+  - **CHANGE TAPE**: AT ONCE (the default), the TAPE dial changes the loop as the knob rests. AT LOOP, a playing
     tape finishes its loop first (CUED shows under the cassette until it comes round); turning back to the loop
     playing calls the change off.
   - **USB PORT**: COMPUTER at every start. STICK makes the port a host for a USB stick (FAT32, on a powered OTG

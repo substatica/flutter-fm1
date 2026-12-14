@@ -115,8 +115,10 @@ one after another in a 4 KiB pool (`sk.pool`: a master in one piece takes 4 word
 when one comes off. A file that is not 16/24-bit PCM, mono or stereo, or is in more than 15 pieces on the stick, is
 refused, the page saying why and what to do (§6, its popup: MP3 INSIDE THE WAV / CONVERT IT TO A PCM WAV; its format
 tag, bits, channels and rate in the log) (a dub of one in more pieces plays: OCT+). Chosen again, a WAV comes
-off the rack, unless a deck plays it (a paused deck holding it is emptied). The decks are left as they are: SHIFT +
-SELECT puts a tape on one. When the stick goes its tapes leave the rack, and the decks holding them are emptied (a
+off the rack, unless a deck plays it (a paused deck holding it is emptied). A WAV put on the rack (or a dub made)
+also goes onto the first empty deck, paused, if there is one, so the first four chosen fill the four decks (asked
+for, 2026-12-13); the top line says where (RACK 5, TAPE 2). The decks holding tapes are left as they are: HOME's
+TAPE dial changes one. When the stick goes its tapes leave the rack, and the decks holding them are emptied (a
 playing one faded out over 30 ms first). FatFs runs only with nothing under way on the stick (`sk_settle` first). A master's page is read in
 up to 9 sectors at a time (`sk_stage`), so a mono 16-bit page takes one command, a stereo 16-bit page two, and a
 stereo 24-bit page three. EDIT's waveforms of the masters, and its zoomed view, are read a page at a time while
@@ -676,10 +678,12 @@ selected and the controls are its:
 
 - **SELECT** turns to a tape (on the settings page: a setting), as do its two select keys (below). The buttons never change it: they are for its
   options.
-- **SHIFT + SELECT** turns the selected tape's loop through the rack (below): the cassette and the top line show
-  where it is (TAPE 2, 5/8 RAIN), and the loop changes once the knob rests (`PICK_MS`, 330 ms), so turning past
-  loops neither plays nor reads them. It stops at the rack's ends. Selecting another tape mid-turn changes the first
-  at once. CHANGE TAPE (a setting) says when.
+- **HOME's TAPE dial (K1)** turns the selected tape's loop through the rack (below): the cassette, the dial (5/8)
+  and the top line show where it is (TAPE 2, 5/8 RAIN), and the loop changes once the knob rests (`PICK_MS`, 330 ms),
+  so turning past loops neither plays nor reads them. It stops at the rack's ends; SHIFT makes no difference (the
+  selected deck's alone). Selecting another tape mid-turn changes the first at once. CHANGE TAPE (a setting) says
+  when. On the library page, K1 does the same. (Until 2026-12-13 this was SHIFT + SELECT, a turn with a key held;
+  a dial on HOME is found without being told, and FILTER, which it replaced there, stays on FX.)
 - **PLAY** plays or pauses the selected tape (the motor glides over half a second; the tape stays where it is). Its light is green while that
   tape plays.
 - **PRESET** is the selected tape's speed: ×0 to ×2 in steps of 0.05, and on through 0 into reverse, to −×2.
@@ -688,15 +692,16 @@ selected and the controls are its:
   them** (stopping at the ends), and a page with more than one set has a tick for each on the right of the row, the
   one shown orange and longer; turning ALGO names the set on the top line. Each page remembers its set. An empty
   place is left blank.
-  - HOME: LEVEL, SPEED (the same as PRESET), FILTER (§4.4: OFF in the middle, LP and how far to the left, HP to
-    the right; a detent 1 %, as PAN's), WOBBLE (wow and flutter taken together toward their most, on top of TAPE's
-    own: TAPE's dials set the tape's character, WOBBLE is for playing it).
+  - HOME: TAPE (the deck's tape, through the rack, above: its place and the rack's count, - with none), LEVEL,
+    SPEED (the same as PRESET), WOBBLE (wow and flutter taken together toward their most, on top of TAPE's own:
+    TAPE's dials set the tape's character, WOBBLE is for playing it).
   - ENV, TAPE: CHARACTER (WOW, FLUTTER, AGE, SAT), then DAMAGE (the engine's dropouts and motor snags, §4.4: set
     for good, where a live button's DAMAGE is held).
   - FX, set 1, SENDS: the tape's sends, ECHO, VERB, CHORUS and FLANGER. (Until the sends a per-tape FX switch came
     first, mixing the tape after the effects when off and dimming their dials; with one of each effect that is the
     same as every send at 0, so it went.)
-  - FX, set 2, FILTER: the tape's FILTER again (HOME's), beside its sends.
+  - FX, set 2, FILTER: the tape's FILTER (§4.4: OFF in the middle, LP and how far to the left, HP to the right; a
+    detent 1 %, as PAN's), beside its sends. (HOME had it too, till its TAPE dial took its place.)
   - FX, set 3, the echo: TIME, FDBK, TONE, WOBBLE (the echo tape's own wow and flutter).
   - FX, set 4, the reverb: SIZE (its time), DAMP (its loop's low-pass, open to dark).
   - FX, set 5, the chorus: RATE, DEPTH. Set 6, the flanger: RATE, DEPTH, FDBK. There is one of each effect (§4.5), so
@@ -759,7 +764,7 @@ selected and the controls are its:
   - SPEED STEP: PRESET's and SPEED's, 0.01, 0.02, 0.05 (the default) or 0.10 a detent.
   - WAV LOOPS: ON (the default), a tape loads on its WAV's own loop points (§3), if it has them and the session
     doesn't; OFF, on the whole tape. It acts as a tape goes on the rack.
-  - CHANGE TAPE: AT ONCE (the default), SHIFT + SELECT's change as the knob rests; AT LOOP, a playing tape's waits
+  - CHANGE TAPE: AT ONCE (the default), the TAPE dial's change as the knob rests; AT LOOP, a playing tape's waits
     for its loop to come round (CUED in place of its counter until then; a paused tape changes at once). Turning
     back to the loop playing calls a waiting change off.
   - ACCENT: the highlight colour (C_SEL: the selected cassette, the page, bars, ticks, the boot screen's name):
@@ -777,10 +782,10 @@ selected and the controls are its:
   the folder's folders (their names and "/", grey), then its WAVs (their names, no ".wav") and other sound files
   (dim, their ".mp3" kept), each by name. A WAV on the rack shows its place there on the right (RACK 5), in the
   accent. SELECT picks a row (the chosen one in the accent, a bar beside it); **SEL** goes into a folder (or up, on
-  ".."), puts a WAV on the rack after the tapes on it, or takes one on it off (refused while a deck plays it: TAPE 2
-  PLAYS IT / PAUSE IT FIRST); **OCT−** goes up a folder, the cursor on the one come out of. **OCT+** makes a dub of the WAV (§3, Make
-  dub): the last two rows ask, its master's label over the speed (15 IPS 44100 HZ 5.3 MB, with < and > where SELECT
-  can turn), SELECT choosing, SEL making it, OCT− (or OCT+) not. While it is made its master's row says how far (DUB
+  ".."), puts a WAV on the rack after the tapes on it (and onto the first empty deck, paused), or takes one on it
+  off (refused while a deck plays it: TAPE 2 PLAYS IT / PAUSE IT FIRST); **OCT−** goes up a folder, the cursor on the
+  one come out of. **OCT+** makes a dub of the WAV (§3, Make dub): the last two rows ask, its master's label over
+  the speed (15 IPS 44100 HZ 5.3 MB, with < and > where SELECT can turn), SELECT choosing, SEL making it, OCT− (or OCT+) not. While it is made its master's row says how far (DUB
   42%), the foot too, OCT+ twice stops it, and the rest of the page works on; once made it goes on the rack (DUB MADE:
   RACK 6). The foot says how to use the page, and how many tapes the rack has (SEL: ON/OFF  OCT+: DUB  RACK 5/64).
   A refusal (a file not added or not taken off, no dub, a folder not opened) takes the last three rows until the
@@ -792,7 +797,8 @@ selected and the controls are its:
   list says that, its ".." still there (NO WAVS ON THE STICK: PUT YOUR WAVS ON IT ON A COMPUTER; NO TAPES YET: OCT+
   ON A WAV MAKES A DUB). SAVE again, GLO
   or a page's button closes it (and a dub being asked for with it, and a preview; one being made goes on); PRESET,
-  SHIFT + SELECT, SHIFT + PLAY and the keys work on meanwhile (K1–K4 and ALGO do nothing there). SAVE and the page's
+  K1 (the selected deck's tape, as HOME's TAPE), SHIFT + PLAY and the keys work on meanwhile (K2–K4 and ALGO do
+  nothing there). SAVE and the page's
   three buttons are lit while it shows.
   **PLAY** there plays the WAV under the cursor, to hear it before it goes on the rack (`preview.c`): from its start,
   round again at its end, mixed in after the tapes and effects at a deck's LEVEL 80, linearly interpolated from its
@@ -877,8 +883,8 @@ selected and the controls are its:
 - **The rack** (the stick's WAVs chosen on SAVE's page, and the dubs made; a developer's build: its loops while no stick is in): the
   tapes loaded, more than the four decks, one list for them all; any deck takes any of them, on the fly. It starts
   empty, as do the decks.
-  - **SHIFT + SELECT** turns the selected deck's tape through the rack (SELECT the deck, SHIFT + SELECT the tape on
-    it; ALGO keeps the sets), and **CHANGE TAPE** says when it changes (§6).
+  - **HOME's TAPE dial** turns the selected deck's tape through the rack (SELECT the deck, TAPE the tape on it), and
+    **CHANGE TAPE** says when it changes (§6).
   - The deck keeps its own settings (speed, level, filter, sends, character) and plays on; the new tape starts on
     its loop. A tape's loop points are its own, kept in the rack (and the session), so changing back finds the
     trim. Two decks may hold one tape (one loop at two speeds, phasing) and share its loop points; two loops of one
@@ -888,7 +894,7 @@ selected and the controls are its:
     every tape's if they all fit, else the ones last looked at, the longest ago making room, read again when
     wanted. A developer's build holds what fits in the image (~64 s of loops at 22.05 kHz, §9).
   - Filled from the library a file at a time, in the order chosen (a folder's WAVs at once: perhaps later). A deck
-    with no tape says NO TAPE; SHIFT + SELECT on it starts from the rack's first tape (turned back: its last).
+    with no tape says NO TAPE; TAPE on it starts from the rack's first tape (turned back: its last).
 - **Screen:** a recording deck's shell red, the top line showing the drive's load. Earlier draft: the loops as
   waveform rings turning past a head, kept as a possible view.
 - **Look: retro but plain.**

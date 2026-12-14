@@ -1,10 +1,10 @@
 # (tests/run_host_tests.sh screens: STICKIMG is stick_img's demo stick; the shots are copied to app/docs/img)
 # The manual's screenshots (app/docs/MANUAL.md). The demo stick's top: Drums/ (Beat 120, Beat 90), Field/ (Waves),
-# Bells, Drone, Pad (its loop 1 s to 7 s), Pulse, Vinyl (MP3 inside). The boot screen, the empty decks; the USB PORT
-# row to STICK, the stick in; SAVE's page: Bells, Drone, Pad and Pulse onto the rack, Vinyl refused, Beat 120 and
-# Beat 90 onto the rack, Pad played (PLAY: the preview), a dub of Pad at 7.5 ips asked for and made (TAPES/ made); the decks loaded (Pad, Bells,
-# Beat 90, Drone), played, their speeds and the pages' dials turned; the pages, EDIT and its zoom, SHIFT held, the
-# settings, TAPES.
+# Bells, Drone, Pad (its loop 1 s to 7 s), Pulse, Vinyl (MP3 inside). The boot screen, the empty decks; the USB PORT row
+# to STICK, the stick in; SAVE's page: Bells, Drone, Pad and Pulse onto the rack (and decks 1 to 4), Vinyl refused, Beat
+# 120 and Beat 90 onto the rack, Pad played (PLAY: the preview), a dub of Pad at 7.5 ips asked for and made (TAPES/
+# made); the decks loaded (Pad, Bells, Beat 90, Drone: TAPE turned on each), played, their speeds and the pages' dials
+# turned; the pages, EDIT and its zoom, SHIFT held, the settings, TAPES.
 wait 1300
 shot screen-boot.png
 wait 1500
@@ -97,34 +97,30 @@ expect lib_rows 8
 expect lib_cur 5
 tap SAVE
 wait 200
-key 0 down
-turn SELECT 3
+expect deck1_tape 1
+expect deck2_tape 2
+expect deck3_tape 3
+expect deck4_tape 4
+turn K1 2
 wait 600
-key 0 up
 wait 300
 expect deck1_tape 3
 turn SELECT 1
 wait 100
-key 0 down
-turn SELECT 1
+turn K1 -1
 wait 600
-key 0 up
 wait 300
 expect deck2_tape 1
 turn SELECT 1
 wait 100
-key 0 down
-turn SELECT 6
+turn K1 3
 wait 600
-key 0 up
 wait 300
 expect deck3_tape 6
 turn SELECT 1
 wait 100
-key 0 down
-turn SELECT 2
+turn K1 -2
 wait 600
-key 0 up
 wait 300
 expect deck4_tape 2
 key 0 down
@@ -138,8 +134,6 @@ wait 100
 turn PRESET -4
 wait 100
 turn SELECT -1
-wait 100
-turn K3 -24
 wait 100
 turn K4 12
 wait 2500

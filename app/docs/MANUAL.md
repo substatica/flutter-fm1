@@ -66,17 +66,15 @@ Troubleshooting.
 At power-on, FLUTTER and a turning cassette show for a couple of seconds. Touch any control to skip them. Then you
 see four empty decks, each saying NO TAPE.
 
-![Four empty cassettes, each saying NO TAPE, with LEVEL 80, SPEED 1.00, FILTER OFF and WOBBLE 0 under them](img/screen-empty.png "Four empty decks")
+![Four empty cassettes, each saying NO TAPE, with TAPE -, LEVEL 80, SPEED 1.00 and WOBBLE 0 under them](img/screen-empty.png "Four empty decks")
 
 1. Plug the stick in through the powered cable.
 2. Press **GLO** for the settings. Turn **SELECT** down to USB PORT, and turn **K1** to STICK. Once the stick is
    found, the row says "SAVE opens the library". Press GLO again to go back to the decks.
 3. Press **SAVE** to open the library. Turn **SELECT** to a WAV and press **SEL** to put it on the rack. Do this
-   for a few. Press SAVE again to go back.
-4. **Hold SHIFT** (the lowest key, F3, or the highest, G5) **and turn SELECT** to put a tape from the rack on the
-   selected deck.
-5. Press **PLAY**.
-6. Turn **SELECT** (without SHIFT) to the next deck, and do the same.
+   for a few. The first four also go onto the four decks, one each. Press SAVE again to go back.
+4. Press **PLAY** to play the selected deck. Turn **SELECT** to the next deck, and press PLAY again.
+5. To put another tape from the rack on the selected deck, turn **K1** (TAPE, the first dial on HOME).
 
 ![The settings page with USB PORT set to STICK, and "SAVE opens the library" beside it](img/screen-usb.png "USB PORT on STICK")
 
@@ -84,7 +82,7 @@ see four empty decks, each saying NO TAPE.
 
 ## 4. The screen
 
-![Four decks playing: PAD selected in orange at x1.00, BELLS at x0.80, BEAT 90 at x1.00, DRONE reversed at x0.50; under them LEVEL 80, SPEED 1.00, FILTER 48 LP, WOBBLE 24](img/screen-playing.png "Four decks playing, HOME's dials under them")
+![Four decks playing: PAD selected in orange at x1.00, BELLS at x0.80, BEAT 90 at x1.00, DRONE reversed at x0.50; under them TAPE 3/7, LEVEL 80, SPEED 1.00, WOBBLE 24](img/screen-playing.png "Four decks playing, HOME's dials under them")
 
 | Part | What it shows |
 | --- | --- |
@@ -106,14 +104,14 @@ and so on) are listed dimmed, so you can see they're there, but they don't play.
 | Control | What it does |
 | --- | --- |
 | SELECT | Picks a row. |
-| SEL | Opens a folder, or goes up on "..". On a WAV, puts it on the rack, or takes it off if it's on. |
+| SEL | Opens a folder, or goes up on "..". On a WAV, puts it on the rack, or takes it off if it's on. If a deck is empty, the WAV goes onto it too (below). |
 | OCT− | Goes up a folder. |
 | PLAY | Plays the WAV, so you can hear it first (below). PLAY again stops. |
 | OCT+ | Makes a dub of the WAV (below). |
 | SAVE | Goes back to the decks. So do GLO and the page buttons. |
 
-PRESET, SHIFT + SELECT, SHIFT + PLAY and the keys keep working while the library shows, so you can change what's
-playing from here.
+PRESET, K1 (the selected deck's tape, as HOME's TAPE dial), SHIFT + PLAY and the keys keep working while the
+library shows, so you can change what's playing from here.
 
 ### Hearing a WAV first
 
@@ -130,6 +128,10 @@ playing, a slow stick may make the preview skip: the decks come first.
 
 The rack is the list of tapes the decks can play: up to 64, in the order you chose them. Each deck takes any tape on
 it, and two decks can play the same tape. The rack starts empty each time the stick goes in.
+
+A WAV you put on the rack also goes onto the first empty deck, if there is one, paused. So with all four decks
+empty, the first four WAVs you choose fill decks 1 to 4, and the rest only go on the rack. The top line says where
+it went (RACK 5, TAPE 2). A dub you make does the same.
 
 You can't take a tape off while a deck plays it: the library says TAPE 2 PLAYS IT. Pause that deck first. Taking
 off a paused deck's tape empties the deck. If you pull the stick out, the rack empties and the decks stop.
@@ -198,7 +200,6 @@ One deck is selected (orange), and these controls are its:
 | Control | What it does |
 | --- | --- |
 | SELECT | Selects a deck: 1, 2, 3, 4. On the settings page and in the library, it picks a row instead. |
-| SHIFT + SELECT | Changes the selected deck's tape: turn through the rack, and the name shows on the cassette and the top line. The tape changes once the knob rests for about a third of a second, so you can turn past tapes without hearing them. The deck plays on at its own speed and settings. |
 | PLAY | Plays or pauses the deck. The motor takes half a second to get up to speed or to stop, and the tape stays where it is. The PLAY light is green while the selected deck plays. |
 | PRESET | The deck's speed, from ×0 to ×2 in steps of 0.05. Turn on through zero and it plays backwards, down to ×−2. |
 | K1 to K4 | The dials of the page shown (below). |
@@ -222,9 +223,9 @@ sets, and each page remembers its set.
 
 | Button | Page | Dials |
 | --- | --- | --- |
-| HOME | HOME | LEVEL, SPEED (the same as PRESET), FILTER (turn left from OFF for a low-pass, right for a high-pass) and WOBBLE (wow and flutter together, from the tape's own up to seasick). |
+| HOME | HOME | TAPE: the deck's tape. Turn through the rack, and the name shows on the cassette and the top line, its place on the dial (3/7). The tape changes once the knob rests for about a third of a second, so you can turn past tapes without hearing them, and the deck plays on at its own speed and settings. Then LEVEL, SPEED (the same as PRESET) and WOBBLE (wow and flutter together, from the tape's own up to seasick). |
 | ENV | TAPE | CHARACTER: WOW, FLUTTER, AGE (dulling, as an old tape) and SAT (saturation). Then DAMAGE: dropouts and motor snags. |
-| FX | FX | SENDS: how much of the deck goes to the ECHO, VERB, CHORUS and FLANGER. All are 0 at first, so a deck plays dry. Then FILTER (HOME's), then the effects' own: ECHO (TIME, FDBK, TONE, WOBBLE), REVERB (SIZE, DAMP), CHORUS (RATE, DEPTH), FLANGER (RATE, DEPTH, FDBK). There's one of each effect, so their own dials are the same for every deck. |
+| FX | FX | SENDS: how much of the deck goes to the ECHO, VERB, CHORUS and FLANGER. All are 0 at first, so a deck plays dry. Then FILTER (turn left from OFF for a low-pass, right for a high-pass), then the effects' own: ECHO (TIME, FDBK, TONE, WOBBLE), REVERB (SIZE, DAMP), CHORUS (RATE, DEPTH), FLANGER (RATE, DEPTH, FDBK). There's one of each effect, so their own dials are the same for every deck. |
 | EDIT | EDIT | START, END and PAN, with the tape's waveform in place of the cassettes (below). |
 
 ![The TAPE page: CHARACTER, with WOW, FLUTTER, AGE and SAT under the cassettes](img/screen-tape.png "TAPE: the tape's character")
@@ -307,7 +308,7 @@ starts. The decks keep playing meanwhile.
 | MOTOR | How long the motor takes to change speed by ×1, when you play, pause or turn PRESET: from 0 (at once) to 3.0 s. | 0.5 s |
 | SPEED STEP | How far PRESET and SPEED move a click: 0.01, 0.02, 0.05 or 0.10. | 0.05 |
 | WAV LOOPS | ON: a tape starts on its WAV's own loop points, if it has them. OFF: on the whole tape. It takes effect as a WAV goes on the rack. | ON |
-| CHANGE TAPE | AT ONCE: SHIFT + SELECT changes the tape as the knob rests. AT LOOP: a playing deck finishes its loop first, showing CUED until it comes round; turning back to the tape playing calls the change off. | AT ONCE |
+| CHANGE TAPE | AT ONCE: the TAPE dial changes the tape as the knob rests. AT LOOP: a playing deck finishes its loop first, showing CUED until it comes round; turning back to the tape playing calls the change off. | AT ONCE |
 | ACCENT | The highlight colour: orange, amber, red, pink, violet, blue, cyan or green. | Orange |
 | USB PORT | COMPUTER, STICK or STICK + TEST (below). It's never saved: the FM-1 always starts on COMPUTER. | COMPUTER |
 

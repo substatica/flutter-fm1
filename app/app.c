@@ -9,10 +9,10 @@
  * stick's), on the rack while no stick is in.
  *
  * Controls (docs/DESIGN.md §6): one tape is selected, and the controls are its. SELECT turns to the tape (as do two
- * keys a tape; on the settings page, to a setting), and SHIFT + SELECT turns its deck through the rack (the tape
- * changes as the knob rests: change_tape); PLAY plays or pauses it (the motor glides); PRESET is its speed,
+ * keys a tape; on the settings page, to a setting); PLAY plays or pauses it (the motor glides); PRESET is its speed,
  * through 0 into reverse; a button brings up a page of options under the tapes for K1-K4, in sets of four that ALGO
- * scrolls (ticks on the right; the set's name stays on the top line): HOME (level, speed, filter, wobble), ENV's
+ * scrolls (ticks on the right; the set's name stays on the top line): HOME (its tape: the deck turned through the
+ * rack, the tape changing as the knob rests, change_tape; level, speed, wobble), ENV's
  * TAPE (wow, flutter, age, saturation; damage), FX (its sends to the echo, the reverb, the chorus and the flanger;
  * its filter again; then the effects' own, all four tapes share: the echo's time, feedback, tone and wobble; the
  * reverb's size and damping; the chorus's rate and depth; the flanger's rate, depth and feedback), EDIT (the loop's
@@ -630,22 +630,22 @@ static const char *const PAGE_NAME[NPAGES] = {"HOME", "TAPE", "FX", "EDIT"};
 static const uint8_t PAGE_BTN[NPAGES] = {B_HOME, B_ENV, B_FX, B_EDIT};
 enum { S_LEVEL, S_PAN, S_ECHO, S_VERB, S_CHORUS, S_FLANGE, S_WOW, S_FLUTTER, S_AGE, S_SAT, S_DAMAGE, S_FILTER,
        S_WOBBLE, NS,
-       D_SPEED = NS, D_START, D_END, D_TIME, D_FDBK, D_TONE, D_WOBBLE, D_SIZE, D_DAMP, D_CRATE, D_CDEPTH, D_FRATE,
+       D_SPEED = NS, D_START, D_END, D_TAPE, D_TIME, D_FDBK, D_TONE, D_WOBBLE, D_SIZE, D_DAMP, D_CRATE, D_CDEPTH, D_FRATE,
        D_FDEPTH, D_FFDBK,
        D_NONE };
 #define NFXS (D_NONE - D_FDBK)
 #define FXS(d) st.fxs[(d) - D_FDBK]
 static const char *const DIAL_NAME[D_NONE] = {
     "LEVEL", "PAN", "ECHO", "VERB", "CHORUS", "FLANGER", "WOW", "FLUTTER", "AGE", "SAT", "DAMAGE", "FILTER", "WOBBLE",
-    "SPEED", "START", "END", "TIME", "FDBK", "TONE", "WOBBLE", "SIZE", "DAMP", "RATE", "DEPTH", "RATE", "DEPTH", "FDBK"};
+    "SPEED", "START", "END", "TAPE", "TIME", "FDBK", "TONE", "WOBBLE", "SIZE", "DAMP", "RATE", "DEPTH", "RATE", "DEPTH", "FDBK"};
 #define NSETS 6
 static const uint8_t PAGE_SETS[NPAGES] = {1, 2, 6, 1};
 static const uint8_t DIALS[NPAGES][NSETS][4] = {
-    {{S_LEVEL, D_SPEED, S_FILTER, S_WOBBLE}},
+    {{D_TAPE, S_LEVEL, D_SPEED, S_WOBBLE}},     /* (the deck's tape, through the rack) */
     {{S_WOW, S_FLUTTER, S_AGE, S_SAT},
      {S_DAMAGE, D_NONE, D_NONE, D_NONE}},
     {{S_ECHO, S_VERB, S_CHORUS, S_FLANGE},      /* the tape's sends */
-     {S_FILTER, D_NONE, D_NONE, D_NONE},        /* its filter (HOME's too) */
+     {S_FILTER, D_NONE, D_NONE, D_NONE},        /* its filter */
      {D_TIME, D_FDBK, D_TONE, D_WOBBLE},        /* the echo */
      {D_SIZE, D_DAMP, D_NONE, D_NONE},          /* the reverb */
      {D_CRATE, D_CDEPTH, D_NONE, D_NONE},       /* the chorus */
@@ -1145,7 +1145,7 @@ static struct {
     uint32_t dub_stop_t;                        /* OCT+ pressed while a dub is made (again within 2 s: stopped) */
     uint8_t shift;                              /* a SHIFT key held: PLAY, PRESET and the dials act on every tape */
     uint8_t knob_all;                           /* a dial turned with SHIFT: the log shows every tape's */
-    uint8_t picking, pick, pick_deck;           /* SHIFT + SELECT turning: the rack's tape shown, on which deck */
+    uint8_t picking, pick, pick_deck;           /* HOME's TAPE turning: the rack's tape shown, on which deck */
     uint32_t pick_at;                           /* plat_ms of its last detent (it changes as the knob rests) */
     uint8_t cued;                               /* the decks with a change waiting (bit k): redrawn as it comes */
     float hub[TP_DECKS][2];                     /* the hubs' angles, turns (the emptier spool turns faster) */
@@ -1340,12 +1340,15 @@ static const char *lib_other(const char *f)    /* a sound file that is not a WAV
     return t;
 }
 
-/* WAV f in the folder at onto the rack, after the tapes on it (the decks as they are: SHIFT + SELECT puts it on one):
- * 0, or why not */
+/* WAV f in the folder at onto the rack, after the tapes on it, and onto the first empty deck if one is (the others as
+ * they are: HOME's TAPE puts it on one): 0, or why not */
+static void change_tape(uint32_t k, uint32_t r);
+static uint8_t rack_onto;                       /* (rack_put: the deck its tape went onto, 1 .. 4; 0 none) */
 static const char *rack_put(const char *at, const char *f)
 {
     const char *why;
-    uint32_t r = rack_n;
+    uint32_t r = rack_n, k;
+    rack_onto = 0;
     if (!rack_stick)
         return "NO STICK";
     sk_settle();
@@ -1359,6 +1362,14 @@ static const char *rack_put(const char *at, const char *f)
     rack_n++;
     rack_loop(r);
     wave.slot[r] = WV_NONE;
+    for (k = 0; k < TP_DECKS; k++)              /* onto the first empty deck, if one is (paused): so the first four
+                                                 * chosen fill the four */
+        if (!eng.deck[k].loaded && !(ui.picking && ui.pick_deck == k)) {
+            st.play[k] = 0;
+            change_tape(k, r);
+            rack_onto = (uint8_t)(k + 1u);
+            break;
+        }
     ui.redraw_lib = 1;
     drv_library();
     return 0;
@@ -1374,7 +1385,11 @@ static void rack_add(uint32_t i)                /* entry i of the folder listed 
         return;
     }
     n = cat(v, 0, sizeof v, "RACK ");
-    cat_u(v, n, sizeof v, rack_n);
+    n = cat_u(v, n, sizeof v, rack_n);
+    if (rack_onto) {                            /* (and onto an empty deck) */
+        n = cat(v, n, sizeof v, ", TAPE ");
+        cat_u(v, n, sizeof v, rack_onto);
+    }
     app_say(v, sk.name[rack_n - 1u]);
 }
 
@@ -1629,6 +1644,21 @@ static void knob_text(uint32_t j, char *t, const char **unit)   /* K(j+1)'s valu
         *unit = "X";
         return;
     }
+    if (d == D_TAPE) {                          /* its place on the rack (turning: the one it would change to), of all */
+        static char of[8];
+        int pick = ui.picking && ui.pick_deck == st.sel;
+        if (!pick && !eng.deck[st.sel].loaded) {
+            t[0] = '-';
+            t[1] = 0;
+        } else
+            put_u(t, (pick ? ui.pick : st.tape[st.sel]) + 1u);
+        if (rack_n) {
+            of[0] = '/';
+            put_u(of + 1, rack_n);
+            *unit = of;
+        }
+        return;
+    }
     if (d == D_START || d == D_END) {           /* seconds into the tape, to hundredths */
         uint32_t r = st.tape[st.sel];
         if (!eng.deck[st.sel].loaded) {
@@ -1675,7 +1705,10 @@ static float knob_frac(uint32_t j)              /* the value's bar: 0 .. 1 (PAN,
 {
     uint32_t d = dial(j);
     uint32_t r = st.tape[st.sel], len = eng.deck[st.sel].loaded ? rack[r].len : 0u;
+    int pick = ui.picking && ui.pick_deck == st.sel;
     float f = d == D_SPEED ? (float)st.speed[st.sel] * (1.0f / 200.0f)
+              : d == D_TAPE ? (pick || eng.deck[st.sel].loaded) && rack_n
+                                  ? (float)((pick ? ui.pick : st.tape[st.sel]) + 1u) / (float)rack_n : 0.0f
               : d == D_START || d == D_END ? (len ? (float)(d == D_START ? st.lstart[r] : st.lend[r]) / (float)len
                                                   : 0.0f)
               : d == D_TIME ? (float)st.time_ms / (fx_echo_max() * 1000.0f)
@@ -1792,6 +1825,7 @@ static void loop_turn(uint32_t d, int32_t e)
     ui.redraw = ui.redraw_set = 1;
 }
 
+static void pick_turn(int32_t e);               /* (HOME's TAPE: below) */
 static void knob_turn(uint32_t j, int32_t e)
 {
     uint32_t d = dial(j), k;
@@ -1799,6 +1833,10 @@ static void knob_turn(uint32_t j, int32_t e)
         return;
     if (d == D_SPEED) {
         speed_turn(e);
+        return;
+    }
+    if (d == D_TAPE) {                          /* (the selected deck's alone, SHIFT or not) */
+        pick_turn(e);
         return;
     }
     if (d == D_START || d == D_END) {
@@ -1862,9 +1900,9 @@ static void change_tape(uint32_t k, uint32_t r)
     ui.redraw = ui.redraw_set = 1;
 }
 
-/* SHIFT + SELECT: the selected deck's tape through the rack (stopping at its ends), named on its cassette and the top
- * line as the knob turns; the tape changes once the knob rests (PICK_MS: turning past tapes neither plays them nor
- * reads them) */
+/* HOME's TAPE (K1; the library page's K1 too): the selected deck's tape through the rack (stopping at its ends), named
+ * on its cassette, the dial and the top line as the knob turns; the tape changes once the knob rests (PICK_MS: turning
+ * past tapes neither plays them nor reads them) */
 #define PICK_MS 330u
 static void pick_turn(int32_t e)
 {
@@ -1891,7 +1929,7 @@ static void pick_turn(int32_t e)
     cat(s, n, sizeof s, rack_name(ui.pick));
     tape_word(t, st.sel);
     app_say(t, s);
-    ui.redraw = 1;
+    ui.redraw = ui.redraw_set = 1;
 }
 
 static void page_say(void)                      /* the page, and which set of it (when it has more than one) */
@@ -2024,10 +2062,10 @@ static void cfg_turn(int32_t e)                 /* the row's setting, a detent a
  * top; then its folders, then its WAVs and its other sound files (dim, their extension shown: they do not play), each
  * by name; a WAV on the rack marked with its place). It opens on the stick's top, and then where it was left. A WAV is
  * read only when it is chosen: one refused (or a sound file not a WAV) says why and what to do over the last three
- * rows, till a control is used (lib_pop). SELECT picks a row; SEL goes into a folder, or puts a WAV on the rack, or takes it off; OCT- goes
- * up a folder; OCT+ makes a dub of a WAV (dub.c: it asks the speed first, SELECT; SEL makes it, OCT- does not; while
- * one is made, OCT+ twice stops it). SAVE again, GLO or a page's button closes it. PLAY, PRESET, SHIFT + SELECT and
- * the keys work on as ever */
+ * rows, till a control is used (lib_pop). SELECT picks a row; SEL goes into a folder, or puts a WAV on the rack, or
+ * takes it off; OCT- goes up a folder; OCT+ makes a dub of a WAV (dub.c: it asks the speed first, SELECT; SEL makes
+ * it, OCT- does not; while one is made, OCT+ twice stops it); PLAY plays it (preview.c). SAVE again, GLO or a page's
+ * button closes it. PRESET, K1 (the selected deck's tape, as HOME's TAPE), SHIFT + PLAY and the keys work on as ever */
 static void lib_open(int on)
 {
     if (!on == !ui.lib_on)
@@ -2244,7 +2282,7 @@ static int input(void)                          /* 1: a control was touched (a p
         ui.shift = shift;
         ui.redraw = ui.redraw_head = ui.redraw_set = 1;
     }
-    if ((e = plat_enc(EN_SELECT)) != 0 && ui.cfg_on && !shift) {   /* SELECT: the settings page's row (it scrolls) */
+    if ((e = plat_enc(EN_SELECT)) != 0 && ui.cfg_on) {   /* SELECT: the settings page's row (it scrolls) */
         ui.cur = (uint8_t)clamp((int32_t)ui.cur + e, 0, NST - 1);
         if (ui.cur < ui.cfg_top)
             ui.cfg_top = ui.cur;
@@ -2252,11 +2290,8 @@ static int input(void)                          /* 1: a control was touched (a p
             ui.cfg_top = (uint8_t)(ui.cur - CFG_ROWS + 1u);
         ui.redraw_cfg = 1;
         act = 1;
-    } else if (e != 0 && ui.lib_on && !shift) { /* SELECT: the library page's row */
+    } else if (e != 0 && ui.lib_on) {           /* SELECT: the library page's row */
         lib_turn(e);
-        act = 1;
-    } else if (e != 0 && shift) {               /* SHIFT + SELECT: the selected deck's tape, through the rack */
-        pick_turn(e);
         act = 1;
     } else if (e != 0) {                        /* SELECT: the tape (of the encoders, only SELECT changes it) */
         select_tape((uint32_t)wrap((int32_t)st.sel + e, TP_DECKS));
@@ -2341,8 +2376,11 @@ static int input(void)                          /* 1: a control was touched (a p
         if ((e = plat_enc((int)(EN_K1 + k))) != 0) {
             if (ui.cfg_on)                      /* on the settings page, any of them turns its row's */
                 cfg_turn(e);
-            else if (!ui.lib_on)                /* (the library page: nothing, its settings not shown) */
+            else if (!ui.lib_on)
                 knob_turn(k, e);
+            else if (k == 0u)                   /* (the library page: K1 the selected deck's tape, as HOME's TAPE is;
+                                                 * the rest nothing, its settings not shown) */
+                pick_turn(e);
             act = 1;
         }
     if ((pressed >> B_SAVE & 1u) && shift)      /* SHIFT + SAVE: the debug log saved to the flash */
@@ -2606,7 +2644,7 @@ static void draw_deck(uint32_t k)
     }
     {                                           /* the name, on black where the packs run under it */
         int32_t w, x;
-        int pick = ui.picking && k == ui.pick_deck;   /* (SHIFT + SELECT turning: the tape it would change to) */
+        int pick = ui.picking && k == ui.pick_deck;   /* (TAPE turning: the tape it would change to) */
         name_text(t, d->loaded || pick ? rack_name(pick ? ui.pick : st.tape[k]) : "NO TAPE", 96);
         w = text_w(&FONT_T, t);
         x = x0 + 54 - w / 2;
@@ -2822,7 +2860,7 @@ static void draw_cfg(void)
             break;
         case ST_CHANGE:
             caps(t, cfg.change ? "AT LOOP" : "AT ONCE", 15u);
-            desc = cfg.change ? "As the loop comes round" : "As SHIFT+SELECT rests";
+            desc = cfg.change ? "As the loop comes round" : "As the TAPE dial rests";
             break;
         case ST_USB:
             caps(t, drv.on == 2u ? "STICK + TEST" : drv.on ? "STICK" : "COMPUTER", 15u);
@@ -3190,7 +3228,7 @@ void app_frame(void)
     }
     if (zoom.ready && zoom.until && st.page == PG_EDIT)   /* a stick's zoomed view read: shown (draw_wave) */
         ui.redraw = 1;
-    if (ui.picking && now - ui.pick_at >= PICK_MS) {   /* SHIFT + SELECT at rest: the tape changes */
+    if (ui.picking && now - ui.pick_at >= PICK_MS) {   /* TAPE at rest: the tape changes */
         ui.picking = 0;
         change_tape(ui.pick_deck, ui.pick);
         ui.redraw = 1;
