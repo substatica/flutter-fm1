@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 flutter contributors */
-/* Stick images for the host simulator (tests/run_host_tests.sh): a FAT32 volume made by FatFs's f_mkfs, with files.
+/* Stick images for the host simulator (tests/run_host_tests.sh): a FAT32 or exFAT volume made by FatFs's f_mkfs,
+ * with files (built with -DFF_USE_MKFS=1 -DFM1B_SD_EXFAT=1).
  *
- *   stick_img KIND OUT.img [MiB]       (64 MiB by default)
+ *   stick_img [--exfat] KIND OUT.img [MiB]       (FAT32 and 64 MiB by default)
  *
  * KIND:
  *   drive    /LOOPS with three files that are not WAVs and a folder (the probe's listing: drive.txt)
@@ -462,11 +463,15 @@ int main(int argc, char **argv)
     static BYTE work[4096];
     FATFS fs;
     MKFS_PARM opt = {FM_FAT32, 0, 0, 0, 0};
-    uint32_t mib = argc > 3 ? (uint32_t)atoi(argv[3]) : 64u;
-    const char *kind = argc > 2 ? argv[1] : "";
+    uint32_t mib;
+    const char *kind;
+    if (argc > 1 && !strcmp(argv[1], "--exfat"))
+        opt.fmt = FM_EXFAT, argc--, argv++;
+    mib = argc > 3 ? (uint32_t)atoi(argv[3]) : 64u;
+    kind = argc > 2 ? argv[1] : "";
     if (strcmp(kind, "drive") && strcmp(kind, "masters") && strcmp(kind, "dub") && strcmp(kind, "many") &&
         strcmp(kind, "demo")) {
-        puts("stick_img drive|masters|dub|many|demo OUT.img [MiB]");
+        puts("stick_img [--exfat] drive|masters|dub|many|demo OUT.img [MiB]");
         return 2;
     }
     nsec = mib * 2048u;
@@ -488,6 +493,6 @@ int main(int argc, char **argv)
         demo_stick();
     f_mount(0, "", 0);
     fclose(img);
-    printf("%s: %u MiB FAT32, the %s stick\n", argv[2], mib, kind);
+    printf("%s: %u MiB %s, the %s stick\n", argv[2], mib, opt.fmt == FM_EXFAT ? "exFAT" : "FAT32", kind);
     return 0;
 }

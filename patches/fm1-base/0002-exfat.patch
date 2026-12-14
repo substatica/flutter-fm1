@@ -1,0 +1,57 @@
+--- a/lib/fatfs/ff.c
++++ b/lib/fatfs/ff.c
+@@ -18,6 +18,9 @@
+ /
+ /----------------------------------------------------------------------------*/
+ 
++/* Changes for flutter (under the licence above, as the file), marked "(flutter)": exFAT's percent in use (sync_fs)
++   in 32 bits, with no 64-bit multiply beside loads (felucca-bsp docs/CPU.md) */
++
+ 
+ #ifdef PLAT_HOST		/* fm1-base: the device has no C library headers: ff_string.h */
+ #include <string.h>
+@@ -1138,7 +1141,13 @@
+ #if FF_FS_EXFAT
+ 			else if (fs->fs_type == FS_EXFAT) {	/* exFAT: Update PercInUse field in BPB */
+ 				if (disk_read(fs->pdrv, fs->win, fs->winsect = fs->volbase, 1) == RES_OK) {	/* Load VBR */
+-					BYTE perc_inuse = (fs->free_clst <= fs->n_fatent - 2) ? (BYTE)((QWORD)(fs->n_fatent - 2 - fs->free_clst) * 100 / (fs->n_fatent - 2)) : 0xFF;	/* Precent in use 0-100 or 0xFF(unknown) */
++					DWORD tot = fs->n_fatent - 2, use = tot - fs->free_clst;	/* (flutter) */
++					BYTE perc_inuse = 0xFF;	/* Precent in use 0-100 or 0xFF(unknown) */
++
++					if (fs->free_clst <= tot) {	/* (flutter) in 32 bits: use * 100 while it fits, else use / (tot / 100) */
++						use = tot < 0x2000000 ? use * 100 / tot : use / (tot / 100);
++						perc_inuse = (BYTE)(use > 100 ? 100 : use);
++					}
+ 
+ 					if (fs->win[BPB_PercInUseEx] != perc_inuse) {	/* Write it back into VBR if needed */
+ 						fs->win[BPB_PercInUseEx] = perc_inuse;
+--- a/tools/build.py
++++ b/tools/build.py
+@@ -3,7 +3,8 @@
+ # Copyright (C) 2026 Charles Vestal
+ # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ # Copyright (C) 2026 Henri David
+-# Changes for flutter (MPL-2.0, as the file), marked "(flutter)": fm1.toml usb_drive (FM1B_USB_DRIVE)
++# Changes for flutter (MPL-2.0, as the file), marked "(flutter)": fm1.toml usb_drive (FM1B_USB_DRIVE), exfat
++# (FM1B_SD_EXFAT)
+ """Build an fm1-base firmware: the app, the update loader (felucca-bsp's) and an installable .fwsc package.
+ 
+   tools/build.py APP_DIR [--release X.Y[.Z][-suffix]] [--no-ble]
+@@ -141,6 +142,8 @@
+                              synth, directly or behind one powered hub (the FM-1 gives no power). Boot is a device
+   usb_drive = true           (flutter) with usb_host: a USB stick's FAT files while the port is a host (FM1B_USB_DRIVE:
+                              felucca-bsp's FELUCCA_USB_HOST_MSC, flutter's patch; lib/sd_fs.c; plat_drive_* in plat.h)
++  exfat = true               (flutter) FatFs's exFAT beside FAT12/16/32, on the card and the stick (FM1B_SD_EXFAT:
++                             lib/fatfs/ffconf.h; FSIZE_t is then 64 bits); off by default
+   conf_gen = "x.py args"     a script of the app (cwd APP_DIR) whose output, fm1.toml lines (ble = false), replaces the
+                              file's own before the build: a setting the app's configuration chooses
+   app_end = 0xCE000          a bigger app slot (FM1B_APP_END; FM1B_APP_END=0x... in the environment for one build): the
+@@ -2086,7 +2089,7 @@
+ 
+ def opt_flags():
+     """the optional parts an fm1.toml turns on that need no SDK: the same on the device, the host and the web"""
+-    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("usb_drive", "FM1B_USB_DRIVE"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
++    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("usb_drive", "FM1B_USB_DRIVE"), ("exfat", "FM1B_SD_EXFAT"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
+                                            ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
+                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"),
+                                            ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"))

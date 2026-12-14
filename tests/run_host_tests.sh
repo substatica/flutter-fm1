@@ -7,9 +7,10 @@
 #   rack      the rack filled to 64 from folders, tapes taken off under playing decks, the stick pulled out
 #   dub       Make dub at each speed, stopped, the stick pulled out; then the image checked by tests/host/stick_check.c
 #             (every dub against its master, no cluster shared or lost, the masters untouched)
-# Then the manual's screenshots, with "screens" (a stick of demo loops; app/docs/img).
+# Each on a FAT32 stick, then on an exFAT one (SUITE-exfat). Then the manual's screenshots, with "screens" (a FAT32
+# stick of demo loops; app/docs/img).
 #
-#   sh tests/run_host_tests.sh [--no-build] [SUITE ...]     (all four suites by default)
+#   sh tests/run_host_tests.sh [--no-build] [--fat32 | --exfat] [SUITE ...]   (all four suites, on both, by default)
 #   sh tests/run_host_tests.sh [--no-build] screens
 #
 # Linux or WSL, with the host build's needs (fm1-base's README). The outputs (screens, logs, images) go in
@@ -21,7 +22,15 @@ OUT=build/host_tests
 HOST=app/build/host/flutter_host
 CC="${CC:-cc}"
 BUILD=1
-if [ "$1" = "--no-build" ]; then BUILD=0; shift; fi
+FSS="fat32 exfat"
+while :; do
+    case "$1" in
+    --no-build) BUILD=0; shift ;;
+    --fat32) FSS=fat32; shift ;;
+    --exfat) FSS=exfat; shift ;;
+    *) break ;;
+    esac
+done
 SUITES="$*"
 [ -n "$SUITES" ] || SUITES="drive library rack dub"
 mkdir -p $OUT
@@ -29,7 +38,7 @@ if [ $BUILD = 1 ]; then
     sh tools/build.sh --host > $OUT/host_build.log 2>&1 || { tail -40 $OUT/host_build.log; exit 1; }
 fi
 [ -x $HOST ] || { echo "no $HOST: sh tools/build.sh --host"; exit 1; }
-FAT="-I platform/fm1-base/lib"
+FAT="-I platform/fm1-base/lib -DFM1B_SD_EXFAT=1"
 $CC -std=c99 -O1 -w -DFF_USE_MKFS=1 $FAT tests/host/stick_img.c -lm -o $OUT/stick_img
 $CC -std=c99 -O2 -w $FAT -I app tests/host/stick_check.c -lm -o $OUT/stick_check
 
@@ -53,45 +62,49 @@ run() {   # run SUITE SCRIPT IMAGE [BLANK]: the script with its images put in, i
     fi
 }
 
-for s in $SUITES; do
-    case $s in
-    drive)
-        $OUT/stick_img drive $OUT/drive.img > /dev/null
-        dd if=/dev/zero of=$OUT/blank.img bs=1M count=8 2> /dev/null
-        run drive tests/host/drive.txt $OUT/drive.img $OUT/blank.img ;;
-    library)
-        $OUT/stick_img masters $OUT/library.img > /dev/null
-        run library tests/host/library.txt $OUT/library.img ;;
-    rack)
-        $OUT/stick_img many $OUT/rack.img > /dev/null
-        mkdir -p $OUT/rack
-        python3 tests/host/rack_full.py $OUT/rack_full.txt > /dev/null
-        run rack $OUT/rack_full.txt $OUT/rack.img ;;
-    dub)
-        $OUT/stick_img dub $OUT/dub.img > /dev/null
-        $OUT/stick_img dub $OUT/dub_fresh.img > /dev/null
-        run dub tests/host/dub.txt $OUT/dub.img
-        if $OUT/stick_check $OUT/dub.img > $OUT/dub/check.txt && $OUT/stick_check $OUT/dub_fresh.img > $OUT/dub/fresh.txt &&
-            grep '^file' $OUT/dub/fresh.txt > $OUT/dub/files0.txt && grep '^file' $OUT/dub/check.txt > $OUT/dub/files1.txt &&
-            cmp -s $OUT/dub/files0.txt $OUT/dub/files1.txt; then
-            echo "dub: the image after: $(grep -c '^ok' $OUT/dub/check.txt) dubs ok, $(grep '^clusters' $OUT/dub/check.txt)," \
-                "$(wc -l < $OUT/dub/files1.txt) files outside /TAPES untouched"
-        else
-            echo "dub: the image after: FAILED (stick_check's: $OUT/dub/check.txt)"
-            grep -E 'BAD' $OUT/dub/check.txt | head -20
-            diff $OUT/dub/files0.txt $OUT/dub/files1.txt | head -10
-            failed=1
-        fi ;;
-    screens)
-        $OUT/stick_img demo $OUT/demo.img > /dev/null
-        run screens tests/host/screens.txt $OUT/demo.img
-        python3 tests/host/png_pack.py $OUT/screens/shots/*.png > /dev/null
-        mkdir -p app/docs/img
-        cp $OUT/screens/shots/*.png app/docs/img/
-        echo "screens: $(ls $OUT/screens/shots | wc -l) in app/docs/img" ;;
-    *)
-        echo "no suite $s (drive, library, rack, dub, screens)"
-        exit 2 ;;
-    esac
+for fs in $FSS; do
+    if [ $fs = exfat ]; then X=-exfat; MK=--exfat; else X=; MK=; fi
+    for s in $SUITES; do
+        case $s in
+        drive)
+            $OUT/stick_img $MK drive $OUT/drive$X.img > /dev/null
+            dd if=/dev/zero of=$OUT/blank.img bs=1M count=8 2> /dev/null
+            run drive$X tests/host/drive.txt $OUT/drive$X.img $OUT/blank.img ;;
+        library)
+            $OUT/stick_img $MK masters $OUT/library$X.img > /dev/null
+            run library$X tests/host/library.txt $OUT/library$X.img ;;
+        rack)
+            $OUT/stick_img $MK many $OUT/rack$X.img > /dev/null
+            python3 tests/host/rack_full.py $OUT/rack_full.txt > /dev/null
+            run rack$X $OUT/rack_full.txt $OUT/rack$X.img ;;
+        dub)
+            $OUT/stick_img $MK dub $OUT/dub$X.img > /dev/null
+            $OUT/stick_img $MK dub $OUT/dub_fresh$X.img > /dev/null
+            run dub$X tests/host/dub.txt $OUT/dub$X.img
+            c=$OUT/dub$X
+            if $OUT/stick_check $OUT/dub$X.img > $c/check.txt && $OUT/stick_check $OUT/dub_fresh$X.img > $c/fresh.txt &&
+                grep '^file' $c/fresh.txt > $c/files0.txt && grep '^file' $c/check.txt > $c/files1.txt &&
+                cmp -s $c/files0.txt $c/files1.txt; then
+                echo "dub$X: the image after: $(grep -c '^ok' $c/check.txt) dubs ok," \
+                    "$(grep '^clusters' $c/check.txt), $(wc -l < $c/files1.txt) files outside /TAPES untouched"
+            else
+                echo "dub$X: the image after: FAILED (stick_check's: $c/check.txt)"
+                grep -E 'BAD' $c/check.txt | head -20
+                diff $c/files0.txt $c/files1.txt | head -10
+                failed=1
+            fi ;;
+        screens)
+            [ $fs = fat32 ] || continue                 # (the manual's: once)
+            $OUT/stick_img demo $OUT/demo.img > /dev/null
+            run screens tests/host/screens.txt $OUT/demo.img
+            python3 tests/host/png_pack.py $OUT/screens/shots/*.png > /dev/null
+            mkdir -p app/docs/img
+            cp $OUT/screens/shots/*.png app/docs/img/
+            echo "screens: $(ls $OUT/screens/shots | wc -l) in app/docs/img" ;;
+        *)
+            echo "no suite $s (drive, library, rack, dub, screens)"
+            exit 2 ;;
+        esac
+    done
 done
 exit $failed

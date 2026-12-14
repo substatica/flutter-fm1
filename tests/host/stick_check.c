@@ -6,7 +6,9 @@
  *
  * Every file's and folder's clusters walked (none shared, none lost), each file outside /TAPES summed (a line
  * "file PATH SIZE SUM PIECES", to compare with a fresh image's: the masters untouched), and each WAV in /TAPES checked
- * against what its master should make (DESIGN D3's format; its samples against the ramp, halved in doubles). */
+ * against what its master should make (DESIGN D3's format; its samples against the ramp, halved in doubles).
+ * FAT32 or exFAT (built with -DFM1B_SD_EXFAT=1): on exFAT the clusters in use are the allocation bitmap's, as a file
+ * in one piece has no chain in the FAT. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -237,6 +239,25 @@ int main(int argc, char **argv)
                 check_tape(fi.fname);
         f_closedir(&d);
     }
+#if FF_FS_EXFAT
+    if (fs.fs_type == FS_EXFAT) {
+        static BYTE sec[512];
+        uint32_t i, csz = fs.csize * 512u;
+        disk_read(0, sec, clst2sect(&fs, fs.dirbase), 1);   /* the bitmap's and the up-case table's (the top's first) */
+        for (i = 0; i < 512u; i += 32u)
+            if (sec[i] == 0x81 || sec[i] == 0x82) {
+                uint32_t c0 = ld_32(sec + i + 20), n = (ld_32(sec + i + 24) + csz - 1u) / csz;
+                for (cl = c0; cl < c0 + n && cl < fs.n_fatent; cl++) {
+                    if (used[cl]) shared++;
+                    used[cl] = 1, n_used++;
+                }
+            }
+        for (cl = 2; cl < fs.n_fatent; cl++) {
+            if (!((cl - 2u) & 4095u)) disk_read(0, sec, fs.bitbase + (cl - 2u) / 4096u, 1);
+            fat_used += sec[((cl - 2u) >> 3) & 511u] >> ((cl - 2u) & 7u) & 1u;
+        }
+    } else
+#endif
     {
         FFOBJID o;
         memset(&o, 0, sizeof o);
@@ -244,8 +265,8 @@ int main(int argc, char **argv)
         for (cl = 2; cl < fs.n_fatent; cl++)
             fat_used += get_fat(&o, cl) != 0;
     }
-    printf("clusters: %u used by the files and folders, %u in the FAT, %u shared%s\n", n_used, fat_used, shared,
-           n_used == fat_used && !shared ? "" : " BAD");
+    printf("clusters: %u used by the files and folders, %u in the %s, %u shared%s\n", n_used, fat_used,
+           fs.fs_type == FS_EXFAT ? "bitmap" : "FAT", shared, n_used == fat_used && !shared ? "" : " BAD");
     bad += n_used != fat_used || shared;
     printf("check: %s (%u bad)\n", bad ? "BAD" : "ok", bad);
     return bad != 0;

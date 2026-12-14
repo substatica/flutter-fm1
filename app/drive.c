@@ -164,16 +164,19 @@ static void drv_fail(const char *what)
     drv.phase = DP_IDLE;
 }
 
-/* the stick's top listed: the first dozen by name and size, then how many and how big (its WAVs are never written) */
+/* the stick's top listed: the first dozen by name and size, then how many and how big (its WAVs are never written),
+ * and its file system */
 static void drv_list(void)
 {
     static DIR d;
     static FILINFO fi;
-    uint32_t n = 0, kb = 0;
+    uint32_t n = 0, kb = 0, t, cb;
     if (f_opendir(&d, PLAT_DRIVE_PATH "/") != FR_OK) {
         dbg_log("stick: its top not opened");
         return;
     }
+    t = d.obj.fs->fs_type;                      /* (f_closedir lets go of d.obj.fs) */
+    cb = (uint32_t)d.obj.fs->csize << 9;
     while (n < 1000u && f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
         if (n < 12u)
             dbg_log("stick /: %s%s, %u KiB", fi.fname, fi.fattrib & AM_DIR ? "/" : "", (uint32_t)(fi.fsize >> 10));
@@ -181,7 +184,8 @@ static void drv_list(void)
         n++;
     }
     f_closedir(&d);
-    dbg_log("stick /: %u entries, %u KiB", n, kb);
+    dbg_log("stick /: %u entries, %u KiB; %s, clusters of %u B", n, kb,
+            t == FS_EXFAT ? "exFAT" : t == FS_FAT32 ? "FAT32" : t == FS_FAT16 ? "FAT16" : "FAT12", cb);
 }
 
 /* The stick's start, step by step (plat_drive_trace: felucca-bsp's events, as usb_host.c describes them), into the log:

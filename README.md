@@ -99,7 +99,7 @@ One tape is selected (orange), and the controls are its:
   - **CHANGE TAPE**: AT ONCE (the default), the TAPE dial changes the loop as the knob rests. AT LOOP, a playing
     tape finishes its loop first (CUED shows under the cassette until it comes round); turning back to the loop
     playing calls the change off.
-  - **USB PORT**: COMPUTER at every start. STICK makes the port a host for a USB stick (FAT32, on a powered OTG
+  - **USB PORT**: COMPUTER at every start. STICK makes the port a host for a USB stick (FAT32 or exFAT, on a powered OTG
     cable: see Hardware); once the FM-1 finds it, the rack is the stick's, empty until you choose WAVs in the
     library. STICK + TEST first measures the stick's speed and shows it ("R 612 W 405 KB/S"): it writes a 1 MiB
     file, `FLUTTER.TMP`, reads it back and deletes it. Apart from that and the dubs you make (in `TAPES`), nothing on
@@ -112,7 +112,7 @@ B3, F4, B4, F5 and F♯5 aren't used yet.
 
 ## Hardware
 
-- A USB stick formatted FAT32 (exFAT, as larger sticks come, is planned).
+- A USB stick formatted FAT32 or exFAT, as sticks come (not NTFS or a Mac's own formats).
 - **A USB-C OTG Y cable with a charging input, with a charger plugged in. The FM-1 does not power its USB port**,
   so a stick plugged straight in gets no power. A powered USB hub may work too, but not every hub does.
 

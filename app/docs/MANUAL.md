@@ -46,8 +46,8 @@ Troubleshooting.
 
 ## 2. What you need
 
-- **A USB stick**, formatted FAT32. exFAT, which sticks over 32 GB often come with, doesn't work yet: format the
-  stick FAT32 on a computer first.
+- **A USB stick**, formatted FAT32 or exFAT, as sticks come. NTFS and a Mac's own formats (APFS, Mac OS Extended)
+  don't work: format the stick FAT32 or exFAT on a computer first.
 - **A USB-C OTG Y cable with a charging input, and a charger plugged into it.** The FM-1 doesn't power its USB
   port, so a stick plugged straight in gets no power and isn't found. A powered USB hub may work instead, but not
   every hub does.
@@ -154,6 +154,7 @@ then why (in red), then what to do about it. Turning SELECT clears the message.
 | THE RACK IS FULL | 64 tapes are on it. Take one off first. |
 | NO ROOM FOR ITS MAP | The rack keeps a map of where each file lies on the stick, and those maps are full. Take a tape off. |
 | ITS PATH TOO LONG | Its folders go too deep. Move it up a folder or two. |
+| OVER 4 GB | Only an exFAT stick can hold a file this big. Cut it into shorter files. |
 
 ### Make dub
 
@@ -349,7 +350,7 @@ your choice afterwards, but keep it in `TAPES`.
 **The stick isn't found.** The FM-1 doesn't power its port: use an OTG Y cable with a charger plugged into it, or a
 powered hub. Check that USB PORT is on STICK. Some sticks don't answer at first, and flutter tries again by itself;
 if the row still says it's looking, pull the stick out and put it back. If it says the stick has no FAT file system,
-format it FAT32 on a computer.
+it's formatted NTFS or for a Mac: format it FAT32 or exFAT on a computer.
 
 **The library says NO WAVS ON THE STICK.** Put your WAVs on it on a computer, at its top or in folders.
 

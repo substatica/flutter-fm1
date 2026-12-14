@@ -62,9 +62,12 @@ minutes each, with RAM used only as a window onto them.
 /SESSIONS/   (later) which tape is on which deck, loop points, settings: small text files
 ```
 
-**File systems.** FAT32, through fm1-base's FatFs: long names, 512-byte sectors, LBA32 (sticks up to 2 TB). Sticks
-over 32 GB come formatted exFAT, which FatFs supports when built with `-DFM1B_SD_EXFAT=1` (fm1-base docs/SD.md).
-Plan to enable it if the flash allows.
+**File systems.** FAT32 and exFAT (as sticks over 32 GB come), through fm1-base's FatFs with its exFAT built in
+(`exfat = true` in fm1.toml: `patches/fm1-base/0002-exfat.patch`, §3): long names, 512-byte sectors, LBA32 (sticks
+up to 2 TB). exFAT makes FatFs's file sizes 64-bit; a WAV over 4 GiB, which only exFAT can hold, is refused (OVER
+4 GB). A file in one piece on exFAT has no chain in the FAT (its entry says so); FatFs's `get_fat` makes one up for
+it, so its fast-seek map (the decks' and the preview's), `f_expand` (a dub's file, the speed test's) and the dubs'
+raw writes work on both alike.
 
 **Masters and dubs.** A sample file is a master tape; a tape in `/TAPES` is a dub or a new recording. Either loads
 onto a deck and plays at once. Nothing is copied to play.
@@ -360,6 +363,10 @@ and recovery. No code was copied from any of them (docs/SOURCES.md #5, #7, #25).
   simulator stands a disk image in for the stick (`usbh stick FILE` in a script, or `FM1B_DRIVE_IMAGE`), each command
   taking its time (`FM1B_HOST_DRIVE_CMD_US`, `FM1B_HOST_DRIVE_SECTOR_US`). A stream, as `plat_sd_read_next`, comes
   with stage 2.
+- `patches/fm1-base/0002-exfat.patch`: `exfat = true` in fm1.toml turns on FatFs's exFAT (`FM1B_SD_EXFAT`, on the
+  device, the host and the web). In `ff.c` (FatFs's licence, kept), exFAT's percent in use, written into the
+  volume's boot sector at a sync, is worked out in 32 bits: with exFAT on, it was the one 64-bit multiply the build
+  found inlined beside a load (felucca-bsp docs/CPU.md).
 - **The probe** (`app/drive.c`), stage 1's test on the device. The settings page's USB PORT row (§6) makes the port a
   host. A stick found is logged (its name and size) and mounted. On STICK + TEST its top is listed, then it is
   timed (on STICK its library goes on the rack at once, untimed):
@@ -631,7 +638,7 @@ and no click going round the echo. The sum is clamped to 24 bits; a limiter come
 | Engine state with its mix and four send buses (`tp_engine_t`, measured on the device) | 7.8 KiB | RAM |
 | The effects' state, the reverb's block, the chorus's and the flanger's lines (1,024 + 512 int16; fx.c's bss) | 5.2 KiB | RAM |
 | The tapes' waveforms for EDIT: 16 slots × 228 columns, a peak and an RMS byte each (the decks' tapes', then the last looked at) | 7.1 KiB | RAM |
-| FatFs (`FF_FS_TINY`), long-name buffer, the USB drive's buffers | ~2 KiB | RAM |
+| FatFs (`FF_FS_TINY`), long-name buffer, exFAT's entry-set buffer (640 B), the USB drive's buffers | ~2.7 KiB | RAM |
 | The stick's probe's buffer, a 16 KiB command (`app/drive.c`; M1's first stage only); Make dub's while the library runs (never both): a page of the master, two of the dub, the master's map of 1,024 words (`app/dub.c`) | 16 KiB | pool |
 | Staging buffer for converting a master's pages: 9 sectors, a page of mono 16-bit however it falls (`app/stick.c`) | 4.5 KiB | pool |
 | Bitmap of the dub filling in (one at a time) | 4 KiB | pool |
@@ -644,7 +651,7 @@ spare; the image 196 KB, with no loops in it. The library adds 27 KiB, 8.8 of th
 (the library page build before it: 409 KiB, the image 188 KB; the first M2 build, the rack filled at once with 64
 masters, 16.7; with 16, 9.9). With the library on the stick's top, its popups and its 15 px font (2026-12-13): the
 same RAM, 53 KiB free, the image 198 KB. With the preview: 16.6 KiB more (the ring in the pool), 36 KiB free past
-the spare, the image 200 KB.
+the spare, the image 200 KB. With exFAT: 0.7 KiB more RAM, 35.7 KiB free past the spare, the image 205 KB.
 
 **The flash build, measured:** 365 KiB of the packed budget's 464 (RAM code 5 KiB, RAM 48, pool 312), 91 KiB free
 past the 8 KiB kept spare; the image 867 KB of the 881 KB slot (`app_end` 0xDC000, §9), 701 KiB of it eight loops.
@@ -956,11 +963,13 @@ there before it goes on the device.
 `sh tests/run_host_tests.sh` builds it and runs flutter's suites, each a script in `tests/host/` over a stick image
 that `tests/host/stick_img.c` makes with FatFs (its masters ramps, frame i's sample (i × 7) & 0x7FFF, so the
 simulator build checks every page it reads): **drive** (the USB PORT row, the speed test, pulled out, no file system:
-10 checks), **library** (masters onto the rack and refused, played off the stick, EDIT's zoom, STICK + TEST: 49),
-**rack** (`rack_full.py`: 71 masters in folders, the rack filled to 64, tapes taken off under playing decks: 66) and
-**dub** (Make dub at each speed, stopped, pulled out: 70; then `tests/host/stick_check.c` reads the image back: every
-dub against its master's ramp halved in doubles, every cluster in one file, the masters untouched). A suite passes
-when every `expect` in it says ok. `sh tests/run_host_tests.sh screens` makes the manual's screenshots
+10 checks), **library** (masters onto the rack and refused, played and previewed off the stick, EDIT's zoom, STICK +
+TEST: 92), **rack** (`rack_full.py`: 71 masters in folders, the rack filled to 64, tapes taken off under playing
+decks: 73) and **dub** (Make dub at each speed, stopped, pulled out: 79; then `tests/host/stick_check.c` reads the
+image back: every dub against its master's ramp halved in doubles, every cluster in one file, the masters
+untouched). Each runs on a FAT32 image, then on an exFAT one (`stick_img --exfat`: `drive-exfat` and so on), where
+`stick_check` counts the clusters in use in the allocation bitmap, as a file in one piece has no chain in the FAT.
+A suite passes when every `expect` in it says ok. `sh tests/run_host_tests.sh screens` makes the manual's screenshots
 (`app/docs/img`) on a stick of demo loops made from sines and noise (`stick_img demo`), so no one's own audio is in
 them; `tests/host/png_pack.py` deflates them (~100 KB for the fifteen).
 
@@ -1061,6 +1070,12 @@ them; `tests/host/png_pack.py` deflates them (~100 KB for the fifteen).
     onto an MP3-inside WAV (stopped; at rest, NOT PLAYED) and back (played again); a master played while a dub of it
     was made (none late, the dub checked after as before); the rack suite's PLAY on the page (a deck paused) moved
     off it.
+  - **exFAT (2026-12-13):** sticks over 32 GB come formatted exFAT, and asking a player to format one FAT32 first
+    loses them at the start. FatFs's exFAT is on (§3, File systems; `0002-exfat.patch`), the drive's log names the
+    file system and its cluster size, and a WAV over 4 GiB is refused. In the simulator every suite runs on exFAT
+    images too, all passing: masters in one piece and in many, 71 in folders, six dubs made (each in one piece, the
+    clusters in use 2,275 in files and folders and 2,275 in the bitmap, none shared). Still to do: an exFAT stick
+    on the device.
 - **M3, four decks:** the character pages, the effects, the mixer. RAM code if the render stalls.
 - **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT; sessions on the stick.
 - **M5, release:**
