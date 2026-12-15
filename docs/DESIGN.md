@@ -854,7 +854,8 @@ selected and the controls are its:
   FX? SHIFT+FX: YES): SHIFT + FX again within `ASK_MS` (3 s) resets them; any other press, or the time, calls it
   off. The effects' own settings (echo, reverb, chorus, flanger), shared by the four tapes, stay. (2026-12-15)
 - **SHIFT + SAVE** starts clean, asked the same way (EMPTY ALL, RESET FX? SHIFT+SAVE: YES): every deck emptied
-  (`deck_empty`: faded out if it plays) and every tape's sends and FILTER reset; the rack stays. (2026-12-15. Until
+  (`deck_empty`: faded out if it plays), every tape's sends and FILTER reset, and the effects' own settings as at
+  start (`fxs0`, the echo's time 450 ms); the rack stays. (2026-12-15. Until
   then it saved the debug log to the flash, which the console's `save` still does, §8.2; and before 2026-12-13 SAVE
   held a second did, but a press held while the page was slow to show saved the log instead of opening it.)
 - **The boot screen:** FLUTTER in orange, its letters spaced out, over a cassette the size of a deck's (drawn by the

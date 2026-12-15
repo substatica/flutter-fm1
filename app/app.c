@@ -882,6 +882,7 @@ static void rack_loops(void)                    /* every tape's */
 #define ASK_MS 3000u                            /* SHIFT + FX or SAVE: the time to press it again (ask) */
 #define ASK_ALL TP_DECKS                        /* (SHIFT + SAVE's: every deck; SHIFT + FX's is the tape's deck) */
 static const uint8_t SET0[NS] = {80, 50, 0, 20, 0, 0, 15, 10, 10, 20, 0, 50, 0};   /* a tape's own, at first */
+static uint8_t fxs0[NFXS];                      /* the effects' own, at first (defaults: SHIFT + SAVE's reset) */
 
 static void defaults(void)                      /* (after tp_fx_init: the effects' own defaults are read) */
 {
@@ -908,6 +909,8 @@ static void defaults(void)                      /* (after tp_fx_init: the effect
     FXS(D_FRATE) = (uint8_t)(eng.fx.flange_rate * 100.0f + 0.5f);
     FXS(D_FDEPTH) = (uint8_t)(eng.fx.flange_depth * 100.0f + 0.5f);
     FXS(D_FFDBK) = (uint8_t)(eng.fx.flange_fdbk * 100.0f + 0.5f);
+    for (i = 0; i < NFXS; i++)
+        fxs0[i] = st.fxs[i];
 }
 
 /* ------------------------------------------------------------------------------------------ the debug log --- */
@@ -1565,6 +1568,8 @@ int app_expect(const char *what, int *got)      /* (app.h) */
     }
     if (!strcmp(what, "lock"))
         *got = st.lk;
+    else if (!strcmp(what, "echo_time"))        /* (the echo's time, ms: the effects' own) */
+        *got = st.time_ms;
     else if (!strcmp(what, "ask"))              /* (SHIFT + FX asking: the deck, from 1; SHIFT + SAVE: 5; 0: none) */
         *got = ui.ask != 0u && plat_ms() - ui.ask < ASK_MS ? (int)ui.ask_what + 1 : 0;
     else if (!strcmp(what, "lk_speed"))
@@ -2027,10 +2032,10 @@ static void pick_turn(int32_t e)
     ui.redraw = ui.redraw_set = 1;
 }
 
-/* SHIFT + FX: the selected tape's effects (its sends and its filter) as they are at first. SHIFT + SAVE: every deck
- * emptied (faded out, if it plays) and every tape's effects as at first: a clean start. Each asked first on the top
- * line, done once it comes again within ASK_MS (any other press, or the time, and nothing changes). The effects' own
- * settings, which the four tapes share, stay */
+/* SHIFT + FX: the selected tape's effects (its sends and its filter) as they are at first (the effects' own settings,
+ * which the four tapes share, stay). SHIFT + SAVE: every deck emptied (faded out, if it plays), every tape's sends
+ * and filter and the effects' own settings as at first: a clean start. Each asked first on the top line, done once it
+ * comes again within ASK_MS (any other press, or the time, and nothing changes) */
 static void fx_reset(uint32_t k)
 {
     static const uint8_t FX_SET[] = {S_ECHO, S_VERB, S_CHORUS, S_FLANGE, S_FILTER};
@@ -2071,7 +2076,10 @@ static void ask(uint32_t what)
             fx_reset(k);
             deck_empty(k);
         }
-        dbg_log("every deck emptied, every tape's effects reset (SHIFT + SAVE)");
+        st.time_ms = 450;                       /* (and the effects' own: defaults') */
+        for (k = 0; k < NFXS; k++)
+            st.fxs[k] = fxs0[k];
+        dbg_log("every deck emptied, every effect reset (SHIFT + SAVE)");
         app_say("ALL EMPTY", "FX RESET");
     }
     apply();

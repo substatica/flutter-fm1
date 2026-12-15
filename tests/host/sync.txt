@@ -202,7 +202,8 @@ turn K1 3
 wait 500
 expect deck2_tape 3
 expect io_errors 0
-# SHIFT + SAVE: every deck emptied, every tape's effects reset, asked first (another press, and nothing changes)
+# SHIFT + SAVE: every deck emptied, every effect reset (the tapes' and the shared), asked first (another press, and
+# nothing changes)
 tap FX
 wait 100
 turn ALGO -1
@@ -215,6 +216,11 @@ wait 60
 turn K1 5
 wait 400
 expect deck1_echo >0
+turn ALGO 2
+wait 60
+turn K1 5
+wait 400
+expect echo_time >450
 key 0 down
 tap SAVE
 wait 100
@@ -244,4 +250,5 @@ expect deck3_loaded 0
 expect deck1_echo 0
 expect deck2_echo 0
 expect deck2_verb 20
+expect echo_time 450
 expect io_errors 0

@@ -51,6 +51,8 @@ static struct {
     uint32_t key;                               /* the file playing (sk_key: its row's mark), 0 none */
     uint32_t rest;                              /* when the cursor came to rest (plat_ms | 1), 0 none */
     uint32_t read_n, errors, n;                 /* (pages read; failed reads; files played) */
+    uint32_t t0;                                /* (plat_ms as it began: its first page late, logged once) */
+    uint8_t late;
 } pv;
 
 /* --------------------------------------------------------------------------------------- the render (ISR) --- */
@@ -202,6 +204,8 @@ static const char *pv_begin(const char *at, const char *f)
     sk.made[SK_PRE] = (uint8_t)sk_in_tapes(at); /* (/TAPES's are not ramps) */
 #endif
     pv.n++;
+    pv.t0 = plat_ms();
+    pv.late = 0;
     {
         char a[12];
         dbg_log("library: playing \"%s%s%s\": %u-bit %s %u Hz, %s s", at, at[0] ? "/" : "", f, w->bits,
@@ -218,6 +222,11 @@ static void lib_preview(void);                  /* (app.c: the cursor's row play
 /* (main loop, each frame) the one playing stopped; the cursor's WAV played once PLAY is pressed or the cursor rests */
 static void pv_tick(void)
 {
+    if (pv.play && !pv.stop && !pv.heard && !pv.late && plat_ms() - pv.t0 >= 1000u) {   /* (not heard yet: why) */
+        pv.late = 1;
+        dbg_log("library: preview: no page heard after 1 s (%u read, %u failed, reading %u, slot 0 %s, stick %s)",
+                pv.read_n, pv.errors, pv.reading, pv.full[0] ? "full" : "empty", sk.on ? "busy" : "idle");
+    }
     if (pv.play)                                /* (playing, or fading out) */
         return;
     pv.stop = 0;

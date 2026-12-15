@@ -263,8 +263,8 @@ sets, and each page remembers its set.
 (RESET TAPE 2 FX?): press SHIFT + FX again within 3 seconds to reset them. Any other button, or the wait, leaves
 them as they are. The effects' own dials, which every deck shares, aren't reset.
 
-**SHIFT + SAVE** starts clean: every deck's tape comes off (fading out if it plays) and every deck's sends and
-FILTER are reset. It asks first (EMPTY ALL, RESET FX?): press SHIFT + SAVE again within 3 seconds. The tapes stay
+**SHIFT + SAVE** starts clean: every deck's tape comes off (fading out if it plays), and every effect is reset: each
+deck's sends and FILTER, and the shared ECHO, REVERB, CHORUS and FLANGER dials. It asks first (EMPTY ALL, RESET FX?): press SHIFT + SAVE again within 3 seconds. The tapes stay
 on the rack, ready for the TAPE dial.
 
 The flanger is deepest with its send at full. The echo is a tape echo, so turning its TIME bends the pitch of what's
