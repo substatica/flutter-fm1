@@ -61,12 +61,14 @@ One tape is selected (orange), and the controls are its:
   - **HOME:** its tape, then level, speed and wobble (wow and flutter together, from the tape's own up to
     seasick). TAPE turns through the rack (the name shows on the cassette and the top line, its place on the dial),
     and the tape changes once the knob rests for about a third of a second. The deck plays on at its own speed and
-    settings, and each tape keeps its own start and end.
+    settings, and each tape keeps its own start and end. Before the rack's first tape is EMPTY, which takes the
+    deck's tape off.
   - **ENV**, TAPE: wow, flutter, age, saturation; ALGO goes on to damage (dropouts and snags).
-  - **FX:** the tape's sends to the echo, the reverb, the chorus and the flanger (all 0: it plays dry). ALGO goes on
-    to its filter (turn left from OFF for a low-pass, right for a high-pass), the echo (time, feedback, tone,
-    wobble), the reverb (size, damping), the chorus (rate, depth), then the flanger (rate, depth, feedback); those are shared by all four tapes. The flanger is deepest with its send at
-    full.
+  - **FX:** the tape's sends to the echo, the reverb, the chorus and the flanger (the reverb's 20, the rest 0).
+    ALGO goes on to its filter (turn left from OFF for a low-pass, right for a high-pass), the echo (time,
+    feedback, tone, wobble), the reverb (size, damping), the chorus (rate, depth), then the flanger (rate, depth,
+    feedback); those are shared by all four tapes. The flanger is deepest with its send at full. **SHIFT + FX**
+    resets the tape's sends and filter, once SHIFT + FX again within 3 s confirms it.
   - **EDIT:** the loop's start and end, and pan. The tapes give way to the selected tape's waveform, with the start
     and end marked on it and the tape outside them faded; while you turn the start or end it zooms in round it.
     Moving the start sends the tape there.

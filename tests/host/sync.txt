@@ -137,3 +137,68 @@ expect deck1_speed 120
 expect deck3_speed 120
 expect io_errors 0
 expect sk_ramp_bad 0
+# SHIFT + FX: tape 2's sends and filter reset, asked first (another press, or 3 s, and they stay; tape 1's stay)
+tap FX
+wait 100
+turn K1 6
+turn K2 6
+wait 400
+expect deck2_echo >0
+expect deck2_verb >20
+turn ALGO 1
+wait 60
+turn K1 -4
+wait 400
+expect deck2_filter <50
+key 0 down
+tap FX
+wait 100
+expect fx_ask 1
+key 0 up
+tap HOME
+wait 100
+expect fx_ask 0
+expect deck2_echo >0
+key 0 down
+tap FX
+wait 3200
+expect fx_ask 0
+tap FX
+wait 100
+expect fx_ask 1
+expect deck2_echo >0
+tap FX
+wait 100
+key 0 up
+expect fx_ask 0
+expect deck2_echo 0
+expect deck2_verb 20
+expect deck2_filter 50
+expect deck1_echo 0
+expect deck1_verb 20
+# TAPE's EMPTY, before the rack's first: at rest there, tape 2's off (faded out); turned on, it takes a tape again
+tap HOME
+wait 100
+turn K1 -1
+wait 100
+expect deck2_tape 2
+turn K1 -1
+wait 100
+expect deck2_loaded 1
+wait 500
+expect deck2_loaded 0
+expect deck2_play 0
+turn K1 -1
+wait 500
+expect deck2_loaded 0
+turn K1 1
+wait 500
+expect deck2_loaded 1
+expect deck2_tape 1
+turn K1 -1
+wait 500
+expect deck2_loaded 0
+turn K1 3
+wait 500
+expect deck2_tape 3
+expect io_errors 0

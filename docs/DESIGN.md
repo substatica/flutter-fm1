@@ -708,7 +708,9 @@ selected and the controls are its:
   options.
 - **HOME's TAPE dial (K1)** turns the selected tape's loop through the rack (below): the cassette, the dial (5/8)
   and the top line show where it is (TAPE 2, 5/8 RAIN), and the loop changes once the knob rests (`PICK_MS`, 330 ms),
-  so turning past loops neither plays nor reads them. It stops at the rack's ends; SHIFT makes no difference (the
+  so turning past loops neither plays nor reads them. Before the rack's first is EMPTY (the dial shows -, the
+  cassette EMPTY): at rest there the deck's tape comes off, faded out if it plays (`deck_empty`), and an empty deck
+  turns from there. It stops at the rack's ends; SHIFT makes no difference (the
   selected deck's alone). Selecting another tape mid-turn changes the first at once. CHANGE TAPE (a setting) says
   when. On the library page, K1 does the same. (Until 2026-12-13 this was SHIFT + SELECT, a turn with a key held;
   a dial on HOME is found without being told, and FILTER, which it replaced there, stays on FX.)
@@ -848,6 +850,9 @@ selected and the controls are its:
   (`sk_page`, into a map of its own, `SK_PRE`, so a dub being made goes on), into a ring of four, as the stick has
   time: before a dub's and the waveforms' reads, after the engine's; a page not there in time holds it, silent
   (counted: "frames held" in the log).
+- **SHIFT + FX** resets the selected tape's sends and FILTER to `SET0`'s, asked first on the top line (RESET TAPE n
+  FX? SHIFT+FX: YES): SHIFT + FX again within `FX_ASK_MS` (3 s) resets them; any other press, or the time, calls it
+  off. The effects' own settings (echo, reverb, chorus, flanger), shared by the four tapes, stay. (2026-12-15)
 - **SHIFT + SAVE** saves the debug log to the flash instead (§8.2). (SAVE held a second did, until 2026-12-13: on the
   device, a press held while the page was slow to show saved the log instead of opening it. SAVE now acts as it is
   pressed.)
@@ -934,7 +939,8 @@ selected and the controls are its:
     every tape's if they all fit, else the ones last looked at, the longest ago making room, read again when
     wanted. A developer's build holds what fits in the image (~64 s of loops at 22.05 kHz, §9).
   - Filled from the library a file at a time, in the order chosen (a folder's WAVs at once: perhaps later). A deck
-    with no tape says NO TAPE; TAPE on it starts from the rack's first tape (turned back: its last).
+    with no tape says NO TAPE; TAPE on it starts from EMPTY, before the rack's first tape (2026-12-15: until then
+    turned back it went to the rack's last, and only the library emptied a deck).
 - **Screen:** a recording deck's shell red, the top line showing the drive's load. Earlier draft: the loops as
   waveform rings turning past a head, kept as a possible view.
 - **Look: retro but plain.**

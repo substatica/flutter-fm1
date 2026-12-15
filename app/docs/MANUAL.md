@@ -250,14 +250,18 @@ sets, and each page remembers its set.
 
 | Button | Page | Dials |
 | --- | --- | --- |
-| HOME | HOME | TAPE: the deck's tape. Turn through the rack, and the name shows on the cassette and the top line, its place on the dial (3/7). The tape changes once the knob rests for about a third of a second, so you can turn past tapes without hearing them, and the deck plays on at its own speed and settings. Then LEVEL, SPEED (the same as PRESET) and WOBBLE (wow and flutter together, from the tape's own up to seasick). |
+| HOME | HOME | TAPE: the deck's tape. Turn through the rack, and the name shows on the cassette and the top line, its place on the dial (3/7). The tape changes once the knob rests for about a third of a second, so you can turn past tapes without hearing them, and the deck plays on at its own speed and settings. Before the rack's first tape is EMPTY: rest there and the deck's tape comes off (fading out if it plays). Then LEVEL, SPEED (the same as PRESET) and WOBBLE (wow and flutter together, from the tape's own up to seasick). |
 | ENV | TAPE | CHARACTER: WOW, FLUTTER, AGE (dulling, as an old tape) and SAT (saturation). Then DAMAGE: dropouts and motor snags. |
-| FX | FX | SENDS: how much of the deck goes to the ECHO, VERB, CHORUS and FLANGER. All are 0 at first, so a deck plays dry. Then FILTER (turn left from OFF for a low-pass, right for a high-pass), then the effects' own: ECHO (TIME, FDBK, TONE, WOBBLE), REVERB (SIZE, DAMP), CHORUS (RATE, DEPTH), FLANGER (RATE, DEPTH, FDBK). There's one of each effect, so their own dials are the same for every deck. |
+| FX | FX | SENDS: how much of the deck goes to the ECHO, VERB, CHORUS and FLANGER. VERB is 20 at first and the rest 0. Then FILTER (turn left from OFF for a low-pass, right for a high-pass), then the effects' own: ECHO (TIME, FDBK, TONE, WOBBLE), REVERB (SIZE, DAMP), CHORUS (RATE, DEPTH), FLANGER (RATE, DEPTH, FDBK). There's one of each effect, so their own dials are the same for every deck. |
 | EDIT | EDIT | START, END and PAN, with the tape's waveform in place of the cassettes (below). |
 
 ![The TAPE page: CHARACTER, with WOW, FLUTTER, AGE and SAT under the cassettes](img/screen-tape.png "TAPE: the tape's character")
 
 ![The FX page: SENDS, with ECHO 40 and VERB 30](img/screen-fx.png "FX: the sends")
+
+**SHIFT + FX** resets the selected deck's sends and FILTER to how they were at first. The top line asks first
+(RESET TAPE 2 FX?): press SHIFT + FX again within 3 seconds to reset them. Any other button, or the wait, leaves
+them as they are. The effects' own dials, which every deck shares, aren't reset.
 
 The flanger is deepest with its send at full. The echo is a tape echo, so turning its TIME bends the pitch of what's
 in it, as a real one does.

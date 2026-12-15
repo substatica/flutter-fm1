@@ -878,9 +878,11 @@ static void rack_loops(void)                    /* every tape's */
         rack_loop(r);
 }
 
+#define FX_ASK_MS 3000u                         /* SHIFT + FX: the time to press it again (fx_ask) */
+static const uint8_t SET0[NS] = {80, 50, 0, 20, 0, 0, 15, 10, 10, 20, 0, 50, 0};   /* a tape's own, at first */
+
 static void defaults(void)                      /* (after tp_fx_init: the effects' own defaults are read) */
 {
-    static const uint8_t SET0[NS] = {80, 50, 0, 20, 0, 0, 15, 10, 10, 20, 0, 50, 0};
     uint32_t k, i;
     st.sel = 0;
     st.page = PG_HOME;
@@ -1175,7 +1177,11 @@ static struct {
     uint8_t seq_long;
     uint8_t shift;                              /* a SHIFT key held: PLAY, PRESET and the dials act on every tape */
     uint8_t knob_all;                           /* a dial turned with SHIFT: the log shows every tape's */
-    uint8_t picking, pick, pick_deck;           /* HOME's TAPE turning: the rack's tape shown, on which deck */
+    uint8_t picking, pick_deck;                 /* HOME's TAPE turning: the rack's tape shown (-1: EMPTY), on which
+                                                 * deck */
+    int16_t pick;
+    uint32_t fx_ask;                            /* SHIFT + FX asked to reset the tape's effects (plat_ms | 1; 0: not) */
+    uint8_t fx_ask_deck;
     uint32_t pick_at;                           /* plat_ms of its last detent (it changes as the knob rests) */
     uint8_t cued;                               /* the decks with a change waiting (bit k): redrawn as it comes */
     float hub[TP_DECKS][2];                     /* the hubs' angles, turns (the emptier spool turns faster) */
@@ -1538,6 +1544,12 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             *got = st.speed[what[4] - '1'];
         else if (!strcmp(what + 6, "speed"))
             *got = (int)(d->speed * 100.0f + (d->speed < 0.0f ? -0.5f : 0.5f));
+        else if (!strcmp(what + 6, "echo"))     /* (its sends and filter, %) */
+            *got = st.set[what[4] - '1'][S_ECHO];
+        else if (!strcmp(what + 6, "verb"))
+            *got = st.set[what[4] - '1'][S_VERB];
+        else if (!strcmp(what + 6, "filter"))
+            *got = st.set[what[4] - '1'][S_FILTER];
         else if (!strcmp(what + 6, "held"))     /* (the lock holds it; places it lost) */
             *got = d->lk_on;
         else if (!strcmp(what + 6, "lost"))
@@ -1550,6 +1562,8 @@ int app_expect(const char *what, int *got)      /* (app.h) */
     }
     if (!strcmp(what, "lock"))
         *got = st.lk;
+    else if (!strcmp(what, "fx_ask"))           /* (SHIFT + FX asking) */
+        *got = ui.fx_ask != 0u && plat_ms() - ui.fx_ask < FX_ASK_MS;
     else if (!strcmp(what, "lk_speed"))
         *got = st.lk_speed;
     else if (!strcmp(what, "lk_play"))
@@ -1697,11 +1711,11 @@ static void knob_text(uint32_t j, char *t, const char **unit)   /* K(j+1)'s valu
     if (d == D_TAPE) {                          /* its place on the rack (turning: the one it would change to), of all */
         static char of[8];
         int pick = ui.picking && ui.pick_deck == st.sel;
-        if (!pick && !eng.deck[st.sel].loaded) {
+        if (pick ? ui.pick < 0 : !eng.deck[st.sel].loaded) {   /* (EMPTY) */
             t[0] = '-';
             t[1] = 0;
         } else
-            put_u(t, (pick ? ui.pick : st.tape[st.sel]) + 1u);
+            put_u(t, (pick ? (uint32_t)ui.pick : st.tape[st.sel]) + 1u);
         if (rack_n) {
             of[0] = '/';
             put_u(of + 1, rack_n);
@@ -1757,8 +1771,8 @@ static float knob_frac(uint32_t j)              /* the value's bar: 0 .. 1 (PAN,
     uint32_t r = st.tape[st.sel], len = eng.deck[st.sel].loaded ? rack[r].len : 0u;
     int pick = ui.picking && ui.pick_deck == st.sel;
     float f = d == D_SPEED ? (float)st.speed[st.sel] * (1.0f / 200.0f)
-              : d == D_TAPE ? (pick || eng.deck[st.sel].loaded) && rack_n
-                                  ? (float)((pick ? ui.pick : st.tape[st.sel]) + 1u) / (float)rack_n : 0.0f
+              : d == D_TAPE ? (pick ? ui.pick >= 0 : eng.deck[st.sel].loaded) && rack_n
+                                  ? (float)((pick ? (uint32_t)ui.pick : st.tape[st.sel]) + 1u) / (float)rack_n : 0.0f
               : d == D_START || d == D_END ? (len ? (float)(d == D_START ? st.lstart[r] : st.lend[r]) / (float)len
                                                   : 0.0f)
               : d == D_TIME ? (float)st.time_ms / (fx_echo_max() * 1000.0f)
@@ -1961,8 +1975,23 @@ static void change_tape(uint32_t k, uint32_t r)
 
 /* HOME's TAPE (K1; the library page's K1 too): the selected deck's tape through the rack (stopping at its ends), named
  * on its cassette, the dial and the top line as the knob turns; the tape changes once the knob rests (PICK_MS: turning
- * past tapes neither plays them nor reads them) */
+ * past tapes neither plays them nor reads them). Before the rack's first, EMPTY: at rest there, the deck's tape comes
+ * off (faded out, if it plays) */
 #define PICK_MS 330u
+static void pick_go(void)                       /* the turn's tape onto its deck, or its deck emptied */
+{
+    uint32_t k = ui.pick_deck;
+    ui.picking = 0;
+    if (ui.pick >= 0) {
+        change_tape(k, (uint32_t)ui.pick);
+    } else if (eng.deck[k].loaded && !(st.going >> k & 1u)) {
+        deck_empty(k);
+        dbg_log("tape %u emptied (TAPE)", k + 1u);
+        apply();
+    }
+    ui.redraw = ui.redraw_set = 1;
+}
+
 static void pick_turn(int32_t e)
 {
     char t[8], s[24];
@@ -1973,21 +2002,54 @@ static void pick_turn(int32_t e)
         return;
     }
     if (ui.picking && ui.pick_deck != st.sel)   /* (another deck selected mid-turn: the first one's goes) */
-        change_tape(ui.pick_deck, ui.pick);
+        pick_go();
     if (!ui.picking || ui.pick_deck != st.sel) {
         ui.pick_deck = st.sel;
-        ui.picking = 1;                         /* (an empty deck: from before the rack's first, or after its last) */
-        from = eng.deck[st.sel].loaded ? (int32_t)st.tape[st.sel] : e > 0 ? -1 : (int32_t)rack_n;
+        ui.picking = 1;                         /* (an empty deck, or one being emptied: from EMPTY) */
+        from = eng.deck[st.sel].loaded && !(st.going >> st.sel & 1u) ? (int32_t)st.tape[st.sel] : -1;
     }
-    ui.pick = (uint8_t)clamp(from + e, 0, (int32_t)rack_n - 1);
+    ui.pick = (int16_t)clamp(from + e, -1, (int32_t)rack_n - 1);
     ui.pick_at = plat_ms();
-    n = cat_u(s, n, sizeof s, ui.pick + 1u);
-    n = cat(s, n, sizeof s, "/");
-    n = cat_u(s, n, sizeof s, rack_n);
-    n = cat(s, n, sizeof s, " ");
-    cat(s, n, sizeof s, rack_name(ui.pick));
+    if (ui.pick < 0) {
+        cat(s, n, sizeof s, "EMPTY");
+    } else {
+        n = cat_u(s, n, sizeof s, (uint32_t)ui.pick + 1u);
+        n = cat(s, n, sizeof s, "/");
+        n = cat_u(s, n, sizeof s, rack_n);
+        n = cat(s, n, sizeof s, " ");
+        cat(s, n, sizeof s, rack_name((uint32_t)ui.pick));
+    }
     tape_word(t, st.sel);
     app_say(t, s);
+    ui.redraw = ui.redraw_set = 1;
+}
+
+/* SHIFT + FX: the selected tape's effects (its sends and its filter) as they are at first, once SHIFT + FX comes again
+ * within FX_ASK_MS (any other button, or the time, and they stay). The effects' own settings, which the four tapes
+ * share, stay */
+static void fx_ask(uint32_t k)
+{
+    static const uint8_t FX_SET[] = {S_ECHO, S_VERB, S_CHORUS, S_FLANGE, S_FILTER};
+    char t[8], s[24];
+    uint32_t n, i;
+    tape_word(t, k);
+    if (!ui.fx_ask || ui.fx_ask_deck != k || plat_ms() - ui.fx_ask >= FX_ASK_MS) {
+        ui.fx_ask = plat_ms() | 1u;
+        ui.fx_ask_deck = (uint8_t)k;
+        n = cat(s, 0, sizeof s, "RESET ");
+        n = cat(s, n, sizeof s, t);
+        cat(s, n, sizeof s, " FX?");
+        app_say(s, "SHIFT+FX: YES");
+        ui.msg_until = plat_ms() + FX_ASK_MS;
+        return;
+    }
+    ui.fx_ask = 0;
+    knob_flush();
+    for (i = 0; i < sizeof FX_SET; i++)
+        st.set[k][FX_SET[i]] = SET0[FX_SET[i]];
+    apply();
+    dbg_log("tape %u: its effects reset (SHIFT + FX)", k + 1u);
+    app_say(t, "FX RESET");
     ui.redraw = ui.redraw_set = 1;
 }
 
@@ -2523,6 +2585,12 @@ static int input(void)                          /* 1: a control was touched (a p
     }
     if (ui.lib_on && (pressed >> B_OCTDN & 1u)) /* OCT-: up a folder */
         lib_up();
+    if ((pressed >> B_FX & 1u) && shift)        /* SHIFT + FX: the tape's effects reset, asked first */
+        fx_ask(st.sel);
+    else if (ui.fx_ask && (pressed || (kp & ~SHIFT_KEYS))) {   /* (any other press: not reset) */
+        ui.fx_ask = 0;
+        ui.msg_until = plat_ms();
+    }
     for (k = 0; k < NPAGES; k++)                /* a page's button: its options under the tapes, for K1-K4 */
         if (pressed >> PAGE_BTN[k] & 1u) {
             settings_open(0);                   /* (the settings and library pages close on any page's button) */
@@ -2830,12 +2898,13 @@ static void draw_deck(uint32_t k)
     }
     {                                           /* the name, on black where the packs run under it */
         int32_t w, x;
-        int pick = ui.picking && k == ui.pick_deck;   /* (TAPE turning: the tape it would change to) */
-        name_text(t, d->loaded || pick ? rack_name(pick ? ui.pick : st.tape[k]) : "NO TAPE", 96);
+        int pick = ui.picking && k == ui.pick_deck;   /* (TAPE turning: the tape it would change to, or EMPTY) */
+        int on = pick ? ui.pick >= 0 : d->loaded;
+        name_text(t, on ? rack_name(pick ? (uint32_t)ui.pick : st.tape[k]) : pick ? "EMPTY" : "NO TAPE", 96);
         w = text_w(&FONT_T, t);
         x = x0 + 54 - w / 2;
         cv_rect(x - 2, y0 + 2, w + 4, 9, C_BLACK);
-        cv_text(x, y0 + 1, &FONT_T, t, d->loaded || pick ? txt : C_LABEL);
+        cv_text(x, y0 + 1, &FONT_T, t, on || pick ? txt : C_LABEL);
     }
     state_line(k, 6, 114, 69, txt);           /* under it */
     cv_blit((k & 1u) * CELL_W, HEAD_H + (k >> 1) * CELL_H);
@@ -3425,11 +3494,8 @@ void app_frame(void)
     }
     if (zoom.ready && zoom.until && st.page == PG_EDIT)   /* a stick's zoomed view read: shown (draw_wave) */
         ui.redraw = 1;
-    if (ui.picking && now - ui.pick_at >= PICK_MS) {   /* TAPE at rest: the tape changes */
-        ui.picking = 0;
-        change_tape(ui.pick_deck, ui.pick);
-        ui.redraw = 1;
-    }
+    if (ui.picking && now - ui.pick_at >= PICK_MS)   /* TAPE at rest: the tape changes (or comes off) */
+        pick_go();
     {
         uint8_t cued = 0;                       /* a cued change come (or called off): its counter again */
         for (k = 0; k < TP_DECKS; k++)
