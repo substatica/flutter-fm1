@@ -1555,6 +1555,8 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             *got = st.speed[what[4] - '1'];
         else if (!strcmp(what + 6, "speed"))
             *got = (int)(d->speed * 100.0f + (d->speed < 0.0f ? -0.5f : 0.5f));
+        else if (!strcmp(what + 6, "level"))
+            *got = st.set[what[4] - '1'][S_LEVEL];
         else if (!strcmp(what + 6, "mute"))
             *got = st.mute[what[4] - '1'];
         else if (!strcmp(what + 6, "echo"))     /* (its sends and filter, %) */
@@ -2057,8 +2059,9 @@ static void pick_turn(int32_t e)
 }
 
 /* SHIFT + FX: the selected tape's effects (its sends and its filter) as they are at first (the effects' own settings,
- * which the four tapes share, stay). SHIFT + SAVE: every deck emptied (faded out, if it plays), every tape's sends
- * and filter and the effects' own settings as at first: a clean start. Each asked first on the top line, done once it
+ * which the four tapes share, stay). SHIFT + SAVE: everything cleared, a clean start: every deck emptied (faded out,
+ * if it plays) and stopped, the lock off, every mute (and so a solo) off, every tape's settings (its level, pan,
+ * character, sends, filter, wobble; its speed x1.00) and the effects' own as at first; the rack stays. Each asked first on the top line, done once it
  * comes again within ASK_MS (any other press, or the time, and nothing changes) */
 static void fx_reset(uint32_t k)
 {
@@ -2083,7 +2086,7 @@ static void ask(uint32_t what)
             cat(s, n, sizeof s, " FX?");
             app_say(s, "SHIFT+FX: YES");
         } else {
-            app_say("EMPTY ALL, RESET FX?", "SHIFT+SAVE: YES");
+            app_say("CLEAR EVERYTHING?", "SHIFT+SAVE: YES");
         }
         ui.msg_until = plat_ms() + ASK_MS;
         return;
@@ -2095,16 +2098,24 @@ static void ask(uint32_t what)
         dbg_log("tape %u: its effects reset (SHIFT + FX)", what + 1u);
         app_say(t, "FX RESET");
     } else {
+        uint32_t i;
         ui.picking = 0;                         /* (a TAPE turn under way: not changed to) */
+        st.lk = st.lk_play = 0;                 /* (the lock off: apply's tp_lock) */
+        st.lk_speed = 100;
         for (k = 0; k < TP_DECKS; k++) {
-            fx_reset(k);
-            deck_empty(k);
+            deck_empty(k);                      /* (a playing one faded out, then stopped: deck_off) */
+            for (i = 0; i < NS; i++)            /* every setting of its own as at first */
+                st.set[k][i] = SET0[i];
+            st.speed[k] = 100;                  /* (x1.00, forward) */
+            st.trim[k] = st.lk_ratio[k] = 1.0f;
+            st.mute[k] = 0;                     /* (no mute, no solo) */
         }
         st.time_ms = 450;                       /* (and the effects' own: defaults') */
         for (k = 0; k < NFXS; k++)
             st.fxs[k] = fxs0[k];
-        dbg_log("every deck emptied, every effect reset (SHIFT + SAVE)");
-        app_say("ALL EMPTY", "FX RESET");
+        dbg_log("cleared (SHIFT + SAVE): every deck emptied and stopped, unlocked, unmuted, every setting and effect "
+                "as at first");
+        app_say("ALL CLEARED", "");
     }
     apply();
     ui.redraw = ui.redraw_head = ui.redraw_set = 1;

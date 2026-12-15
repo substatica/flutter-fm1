@@ -856,9 +856,10 @@ selected and the controls are its:
 - **SHIFT + FX** resets the selected tape's sends and FILTER to `SET0`'s, asked first on the top line (RESET TAPE n
   FX? SHIFT+FX: YES): SHIFT + FX again within `ASK_MS` (3 s) resets them; any other press, or the time, calls it
   off. The effects' own settings (echo, reverb, chorus, flanger), shared by the four tapes, stay. (2026-12-15)
-- **SHIFT + SAVE** starts clean, asked the same way (EMPTY ALL, RESET FX? SHIFT+SAVE: YES): every deck emptied
-  (`deck_empty`: faded out if it plays), every tape's sends and FILTER reset, and the effects' own settings as at
-  start (`fxs0`, the echo's time 450 ms); the rack stays. (2026-12-15. Until
+- **SHIFT + SAVE** clears everything, asked the same way (CLEAR EVERYTHING? SHIFT+SAVE: YES): every deck emptied
+  (`deck_empty`: faded out if it plays) and stopped, the lock off, every mute (and so a solo) off, every tape's
+  settings (`SET0`) and speed (x1.00) and the effects' own settings as at start (`fxs0`, the echo's time 450 ms);
+  the rack stays. (2026-12-15. Until
   then it saved the debug log to the flash, which the console's `save` still does, §8.2; and before 2026-12-13 SAVE
   held a second did, but a press held while the page was slow to show saved the log instead of opening it.)
 - **The boot screen:** FLUTTER in orange, its letters spaced out, over a cassette the size of a deck's (drawn by the
@@ -1116,12 +1117,12 @@ them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
     onto an MP3-inside WAV (stopped; at rest, NOT PLAYED) and back (played again); a master played while a dub of it
     was made (none late, the dub checked after as before); the rack suite's PLAY on the page (a deck paused) moved
     off it.
-  - **The library on REC (2026-12-15):** asked for on the device, in two steps. First OCT+ took choosing from SEL,
     On the device (2026-12-15) it went silent after a few tapes were on the rack: its log ("no page heard after 1
     s ... stick busy") showed a 6-minute tape's waveform holding the stick, its reads each beginning the next, so the
     preview's first page never began. The waveforms' reads and a dub's now give way while the preview wants a page
     (its ring is 4 pages, so they still have most of the stick). The simulator's stick is too quick to show it; the
     dub suite plays a preview while a 60 s tape's waveform is read.
+  - **The library on REC (2026-12-15):** asked for on the device, in two steps. First OCT+ took choosing from SEL,
     so OCT+ and OCT− were forward and back, and SEL made a dub. Then SEL on the library page proved confusing (it
     reads as "select"), so choosing went to a tap of REC and Make dub to REC held 500 ms (as SEQ's hold rewinds),
     OCT− staying up a folder; OCT+ and SEL do nothing there. While a dub's speed is asked, REC makes it; while one

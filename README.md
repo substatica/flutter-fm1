@@ -111,8 +111,8 @@ One tape is selected (orange), and the controls are its:
     the stick is written: your WAVs never are. On STICK, a
     computer can't see the FM-1 (to update it, or for its log). Turn the row back to COMPUTER, then
     `python tools/flutter_log.py` shows what happened (switch the FM-1 off first and its log is lost).
-- **SAVE** opens the library (above); SAVE again goes back. **SHIFT + SAVE** empties every deck and resets every
-  effect (the tapes' sends and filters and the shared effects' settings), once SHIFT + SAVE again within 3 s confirms it.
+- **SAVE** opens the library (above); SAVE again goes back. **SHIFT + SAVE** clears everything: every deck emptied and
+  stopped, the lock, mutes and solo off, every tape's settings and speed and every effect as they started, once SHIFT + SAVE again within 3 s confirms it.
 - **SEQ** locks the tapes together, as the reels of one machine (its light on, LOCK on the top line): each keeps its
   speed as a share of the transport's and its place against the others, while PRESET, SPEED, PLAY, DRAG, PUSH and
   REVERSE, on any tape, move them all. SEQ again unlocks, each tape going on at its speed. **SEQ held** half a second

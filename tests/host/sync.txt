@@ -202,8 +202,9 @@ turn K1 3
 wait 500
 expect deck2_tape 3
 expect io_errors 0
-# SHIFT + SAVE: every deck emptied, every effect reset (the tapes' and the shared), asked first (another press, and
-# nothing changes)
+# SHIFT + SAVE: everything cleared, asked first (another press, and nothing changes): every deck emptied and
+# stopped, the lock off, the mutes off, every tape's settings and speed and every effect (the tapes' and the shared)
+# as at first
 tap FX
 wait 100
 turn ALGO -1
@@ -235,6 +236,22 @@ expect deck1_loaded 1
 tap SAVE
 wait 300
 expect lib_on 0
+tap HOME
+wait 100
+turn K2 -5
+wait 400
+expect deck1_level 70
+tap SEL
+wait 100
+turn K2 -1
+wait 100
+expect deck2_mute 1
+tap SEQ
+wait 300
+expect lock 1
+turn PRESET -4
+wait 300
+expect lk_speed <100
 key 0 down
 tap SAVE
 wait 100
@@ -244,6 +261,14 @@ wait 500
 key 0 up
 expect ask 0
 expect lib_on 0
+expect lock 0
+expect lk_speed 100
+expect deck1_play 0
+expect deck2_play 0
+expect deck1_set 100
+expect deck2_set 100
+expect deck1_level 80
+expect deck2_mute 0
 expect deck1_loaded 0
 expect deck2_loaded 0
 expect deck3_loaded 0
