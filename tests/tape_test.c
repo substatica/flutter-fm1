@@ -1005,6 +1005,278 @@ static void test_sends(void)
     free(b);
 }
 
+/* -------------------------------------------------------------------------------------- the lock, REWIND ALL --- */
+/* four tapes of other lengths and rates, each deck with a loop of its own and a ratio (one backwards) */
+#define LK_N 4u
+static const uint32_t lk_lba[LK_N] = {1000, 3000, 5000, 7000};
+static const uint32_t lk_len[LK_N] = {264600, 145530, 110250, 129600};   /* 6 s, 3.3 s, 5 s at 22,050, 2.7 s at 48k */
+static const uint32_t lk_rate[LK_N] = {44100, 44100, 22050, 48000};
+static const uint32_t lk_ls[LK_N] = {44100, 0, 11025, 4800}, lk_le[LK_N] = {220500, 0, 88200, 124800};
+static const float lk_ratio[LK_N] = {1.0f, 0.5f, -0.75f, 1.5f};
+
+static uint32_t secs(float s) { return (uint32_t)(s * RATE / (float)BLOCK) * BLOCK; }   /* whole blocks */
+
+static void lk_setup(double bps, double overhead)
+{
+    uint32_t k, j;
+    setup(65536, bps, overhead);
+    for (k = 0; k < LK_N; k++) {
+        tp_tape_t t = tape_at(lk_lba[k], lk_len[k], lk_rate[k], 0);
+        int16_t *x = sim_samples(&D, t.lba);
+        for (j = 0; j < t.len; j++)
+            x[j] = pat(j + 977u * k);
+        plain(&E.deck[k].p, lk_ratio[k]);
+        E.deck[k].p.ratio = lk_ratio[k];
+        E.deck[k].p.loop_start = lk_ls[k];
+        E.deck[k].p.loop_end = lk_le[k];
+        E.deck[k].p.fade = 0.01f;
+        tp_load(&E, k, &t, lk_ls[k] + 1000u);
+    }
+}
+
+static void lk_lock(float speed, float motor)
+{
+    E.lock.speed = speed;
+    E.lock.motor = motor;
+    E.lock.play = 1;
+    E.lock.on = 1;
+}
+
+/* a model of each held deck's place, in doubles: moved on by the transport as the engine reports it (its speed at each
+ * block's start and end), from where the engine first holds the deck; across a tape change, mapped onto the new tape
+ * as far into its loop (by the rates). The largest distances (tape samples) of the engine's place and of its head */
+typedef struct {
+    double place[LK_N], rate[LK_N], err_place[LK_N], err_head[LK_N];
+    int32_t ls[LK_N], le[LK_N];
+    uint32_t lba[LK_N], changed[LK_N], blocks;
+    uint8_t on[LK_N];
+} lk_model_t;
+
+static double lk_wrap(double x, double ls, double l)
+{
+    x = fmod(x - ls, l);
+    return ls + (x < 0.0 ? x + l : x);
+}
+
+static double lk_dist(double a, double b, double l)   /* |a - b| round a loop of l */
+{
+    double x = fmod(a - b, l);
+    if (x > 0.5 * l)
+        x -= l;
+    else if (x < -0.5 * l)
+        x += l;
+    return fabs(x);
+}
+
+static void lk_run(lk_model_t *m, uint32_t frames)
+{
+    static int32_t out[2 * BLOCK];
+    uint32_t j, k;
+    for (j = 0; j < frames; j += BLOCK, m->blocks++) {
+        tp_render(&E, 0, out, BLOCK);
+        sim_advance(&D, &E, &IO, (double)BLOCK / RATE);
+        for (k = 0; k < LK_N; k++) {
+            tp_deck_t *d = &E.deck[k];
+            double l = (double)(d->lk_le - d->lk_ls), eng = d->lk_pos + (double)d->lk_frac, head, x;
+            if (!E.lock.on || !d->lk_on) {
+                m->on[k] = 0;
+                continue;
+            }
+            if (!m->on[k]) {
+                m->place[k] = eng;
+            } else {
+                if (d->tape.lba != m->lba[k]) {   /* a change: as far into the new loop */
+                    m->place[k] = lk_wrap(d->lk_ls + (m->place[k] - m->ls[k]) * d->tape.rate / m->rate[k], d->lk_ls, l);
+                    m->changed[k] = m->blocks;
+                }
+                m->place[k] += (double)d->p.ratio * d->tape.rate / RATE * BLOCK * 0.5 * ((double)E.lk_v0 + E.lk_v);
+                m->place[k] = lk_wrap(m->place[k], d->lk_ls, l);
+                head = d->pos + d->frac / 65536.0;
+                x = lk_dist(eng, m->place[k], l);
+                m->err_place[k] = x > m->err_place[k] ? x : m->err_place[k];
+                x = lk_dist(head, m->place[k], l);
+                m->err_head[k] = x > m->err_head[k] ? x : m->err_head[k];
+            }
+            m->on[k] = 1;
+            m->lba[k] = d->tape.lba;
+            m->rate[k] = d->tape.rate;
+            m->ls[k] = d->lk_ls;
+            m->le[k] = d->lk_le;
+        }
+    }
+}
+
+/* REWIND ALL: every deck to its loop's start (its end, backwards), all in one block, once all their pages are in; on
+ * their own, and locked */
+static void test_rewind_all(void)
+{
+    uint32_t k, b, lock, went[LK_N];
+    int32_t at[LK_N];
+    for (lock = 0; lock < 2u; lock++) {
+        lk_setup(2e6, 0.003);
+        if (lock)
+            lk_lock(1.0f, 0.3f);
+        sim_settle(&D, &E, &IO);
+        run(0, 0, secs(1.5f));
+        tp_rewind(&E);
+        for (k = 0; k < LK_N; k++)
+            went[k] = ~0u;
+        for (b = 0; b < 100u; b++) {
+            run(0, 0, BLOCK);
+            for (k = 0; k < LK_N; k++)
+                if (went[k] == ~0u && E.deck[k].seek == -1) {
+                    went[k] = b;
+                    at[k] = E.deck[k].pos;
+                }
+        }
+        for (k = 0; k < LK_N; k++) {
+            tp_deck_t *d = &E.deck[k];
+            int32_t ls = (int32_t)lk_ls[k], le = lk_le[k] ? (int32_t)lk_le[k] : (int32_t)lk_len[k],
+                    go = lk_ratio[k] > 0.0f ? at[k] - ls : le - 1 - at[k],
+                    most = (int32_t)(fabsf(lk_ratio[k]) * (float)lk_rate[k] / RATE * (float)BLOCK) + 2;
+            CHECK(went[k] == went[0] && went[k] <= (uint32_t)(0.25f * RATE / BLOCK) + 1u,
+                  "rewind%s: deck %u went in block %u, deck 0 in %u", lock ? " (locked)" : "", k, went[k], went[0]);
+            CHECK(went[k] != ~0u && go >= 0 && go <= most, "rewind%s: deck %u at %d after its first block (%d from "
+                  "its loop's %s, at most %d)", lock ? " (locked)" : "", k, (int)at[k], (int)go,
+                  lk_ratio[k] > 0.0f ? "start" : "end", (int)most);
+            CHECK(d->underruns == 0 && d->lk_lost == 0, "rewind%s: deck %u, %u underruns, lost %u",
+                  lock ? " (locked)" : "", k, d->underruns, d->lk_lost);
+        }
+        CHECK(E.rewind == 0 && E.rewind_go == 0, "rewind: still on (%u, %u)", E.rewind, E.rewind_go);
+    }
+    E.lock.on = 0;
+}
+
+/* the lock holding four decks, three with wow, flutter or snags, for a minute: the transport faster, stopped and
+ * started, turned round, slower, and at once faster again. Every place goes as the model's, every head stays close to
+ * its place (the snags' and the wow's wander, pulled back), and the speeds keep their ratios */
+static void test_lock_hold(void)
+{
+    static lk_model_t m;
+    uint32_t k;
+    float tol_ms = 30.0f;
+    memset(&m, 0, sizeof m);
+    lk_setup(8e6, 0.001);
+    E.deck[0].p.wow = E.deck[0].p.flutter = 1.0f;
+    E.deck[0].p.drops = 0.7f;
+    E.deck[2].p.wow = 0.6f;
+    E.deck[2].p.flutter = 1.0f;
+    E.deck[3].p.drops = 1.0f;
+    sim_settle(&D, &E, &IO);
+    run(0, 0, secs(1.0f));
+    lk_lock(1.0f, 0.4f);
+    lk_run(&m, secs(10.0f));
+    E.lock.speed = 1.6f;
+    lk_run(&m, secs(8.0f));
+    E.lock.play = 0;
+    lk_run(&m, secs(3.0f));
+    for (k = 0; k < LK_N; k++)
+        CHECK(E.deck[k].speed == 0.0f, "lock: stopped, deck %u at %.3f", k, E.deck[k].speed);
+    E.lock.play = 1;
+    lk_run(&m, secs(8.0f));
+    E.lock.speed = -1.0f;
+    lk_run(&m, secs(12.0f));
+    E.lock.speed = 0.3f;
+    lk_run(&m, secs(10.0f));
+    E.lock.motor = 0.0f;
+    E.lock.speed = 2.0f;
+    lk_run(&m, secs(5.0f));
+    for (k = 0; k < LK_N; k++) {
+        tp_deck_t *d = &E.deck[k];
+        float tol = tol_ms * 0.001f * (float)lk_rate[k] * fabsf(lk_ratio[k]) * 2.0f;
+        CHECK(d->lk_on && fabsf(d->speed - lk_ratio[k] * 2.0f) < 1e-5f, "lock: deck %u held %u at %.4f", k, d->lk_on,
+              d->speed);
+        CHECK(m.err_place[k] < 4.0, "lock: deck %u's place %.2f samples from the model's", k, m.err_place[k]);
+        CHECK(m.err_head[k] < tol, "lock: deck %u's head %.1f samples from its place (at most %.0f)", k,
+              m.err_head[k], tol);
+        CHECK(d->underruns == 0 && d->lk_lost == 0, "lock: deck %u, %u underruns, lost %u", k, d->underruns,
+              d->lk_lost);
+    }
+    CHECK(m.err_head[1] < 0.0002 * lk_rate[1], "lock: deck 1 (no wow, no snags) %.1f samples from its place",
+          m.err_head[1]);
+    printf("lock: heads from their places at most %.1f, %.1f, %.1f, %.1f ms of tape; places %.2f samples\n",
+           1e3 * m.err_head[0] / lk_rate[0], 1e3 * m.err_head[1] / lk_rate[1], 1e3 * m.err_head[2] / lk_rate[2],
+           1e3 * m.err_head[3] / lk_rate[3], m.err_place[0] > m.err_place[3] ? m.err_place[0] : m.err_place[3]);
+    E.lock.on = 0;
+}
+
+/* a deck paused and one gliding as the lock comes on: each glides to its share on the lock's motor and is held from
+ * there. Off again: every deck goes on from its speed, its own */
+static void test_lock_join(void)
+{
+    static lk_model_t m;
+    uint32_t k;
+    memset(&m, 0, sizeof m);
+    lk_setup(8e6, 0.001);
+    E.deck[1].p.play = 0;
+    sim_settle(&D, &E, &IO);
+    run(0, 0, secs(0.5f));
+    E.deck[3].p.motor = 2.0f;
+    E.deck[3].p.speed = 0.2f;                   /* gliding down */
+    run(0, 0, secs(0.2f));
+    CHECK(E.deck[1].speed == 0.0f && E.deck[3].speed > 1.3f && E.deck[3].speed < 1.5f, "join: speeds %.3f, %.3f",
+          E.deck[1].speed, E.deck[3].speed);
+    lk_lock(1.0f, 0.5f);
+    lk_run(&m, BLOCK);
+    CHECK(E.deck[0].lk_on && E.deck[2].lk_on && !E.deck[1].lk_on && !E.deck[3].lk_on, "join: held at once %u %u %u %u",
+          E.deck[0].lk_on, E.deck[1].lk_on, E.deck[2].lk_on, E.deck[3].lk_on);
+    lk_run(&m, secs(0.5f));
+    CHECK(E.deck[1].lk_on && E.deck[3].lk_on && E.deck[1].speed == 0.5f && E.deck[3].speed == 1.5f,
+          "join: after 0.5 s held %u %u, at %.3f, %.3f", E.deck[1].lk_on, E.deck[3].lk_on, E.deck[1].speed,
+          E.deck[3].speed);
+    lk_run(&m, secs(5.0f));
+    E.lock.speed = 1.25f;
+    lk_run(&m, secs(5.0f));
+    for (k = 0; k < LK_N; k++)
+        CHECK(m.err_head[k] < 0.002f * (float)lk_rate[k] && E.deck[k].underruns == 0, "join: deck %u's head %.1f "
+              "samples from its place, %u underruns", k, m.err_head[k], E.deck[k].underruns);
+    /* off: as the app does, each deck's set speed its share; then deck 0's own, the others left alone */
+    for (k = 0; k < LK_N; k++) {
+        E.deck[k].p.speed = lk_ratio[k] * 1.25f;
+        E.deck[k].p.motor = 0.5f;
+        E.deck[k].p.play = 1;
+    }
+    E.lock.on = 0;
+    run(0, 0, BLOCK);
+    for (k = 0; k < LK_N; k++)
+        CHECK(!E.deck[k].lk_on && E.deck[k].speed == lk_ratio[k] * 1.25f, "unlocked: deck %u held %u at %.4f", k,
+              E.deck[k].lk_on, E.deck[k].speed);
+    E.deck[0].p.speed = 0.5f;
+    run(0, 0, secs(1.0f));
+    CHECK(E.deck[0].speed == 0.5f && E.deck[1].speed == lk_ratio[1] * 1.25f, "unlocked: speeds %.4f, %.4f",
+          E.deck[0].speed, E.deck[1].speed);
+}
+
+/* a tape change at once on a held deck, on a slow drive: cued a moment ahead, the head lands on the new tape (another
+ * rate) as far into its loop as its place was into the old one's, with no dropout, and is held on from there */
+static void test_lock_change(void)
+{
+    static lk_model_t m;
+    uint32_t j, b;
+    tp_tape_t nt = tape_at(9000, 192000, 48000, 0);   /* 4 s at 48k */
+    int16_t *x;
+    memset(&m, 0, sizeof m);
+    lk_setup(2e6, 0.003);
+    x = sim_samples(&D, nt.lba);
+    for (j = 0; j < nt.len; j++)
+        x[j] = pat(j + 31u);
+    sim_settle(&D, &E, &IO);
+    lk_lock(1.0f, 0.3f);
+    lk_run(&m, secs(2.3f));
+    tp_change(&E, 0, &nt, TP_CHANGE_NOW, 24000, 168000);
+    for (b = 0; b < 100u && E.deck[0].next_on != TP_CHANGE_NONE; b++)
+        lk_run(&m, BLOCK);
+    CHECK(E.deck[0].tape.lba == nt.lba && m.changed[0] != 0u, "lock change: not changed after %u blocks", b);
+    CHECK(b >= (uint32_t)(0.15f * RATE / BLOCK) && b <= (uint32_t)(0.45f * RATE / BLOCK),   /* (TP_LOCK_LEAD on) */
+          "lock change: landed after %u blocks", b);
+    lk_run(&m, secs(3.0f));
+    for (j = 0; j < LK_N; j++)
+        CHECK(m.err_head[j] < 0.002f * (float)E.deck[j].tape.rate && E.deck[j].underruns == 0 && !E.deck[j].lk_lost,
+              "lock change: deck %u's head %.1f samples from its place, %u underruns, lost %u", j, m.err_head[j],
+              E.deck[j].underruns, E.deck[j].lk_lost);
+    E.lock.on = 0;
+}
+
 /* ------------------------------------------------------------------------------------------------- fuzz --- */
 static void test_fuzz(void)
 {
@@ -1095,6 +1367,10 @@ int main(void)
     test_wear();
     test_character();
     test_motor();
+    test_rewind_all();
+    test_lock_hold();
+    test_lock_join();
+    test_lock_change();
     test_echo();
     test_reverb();
     test_chorus_flanger();

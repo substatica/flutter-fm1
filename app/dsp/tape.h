@@ -10,7 +10,8 @@
  *   tp_stream (main loop)         moves pages between the drive and the cache, one transfer at a time and never
  *                                 waiting: the pages the heads will reach soonest are read first, and the pages
  *                                 they recorded on are written back once the heads have left them.
- *   everything else (main loop)   tp_load, tp_change, tp_seek, the parameters (tp_deck_t.p), tp_sync.
+ *   everything else (main loop)   tp_load, tp_change, tp_seek, tp_rewind, the parameters (tp_deck_t.p), the lock
+ *                                 (tp_engine_t.lock, tp_lock), tp_sync.
  *
  * A tape is a run of contiguous sectors on the drive (a tape file's samples: docs/DESIGN.md §3), mono int16 at the
  * rate it was recorded at. The cache is keyed by sector, so a page left dirty by a tape that was unloaded is still
@@ -55,6 +56,8 @@ typedef struct {
 /* a deck's settings: the main loop writes them at any time, the render reads them each block */
 typedef struct {
     float speed;                                /* the motor's set speed, -4 .. 4: 1 as recorded, < 0 backwards */
+    float ratio;                                /* while the lock is on (tp_lock_t): the deck's speed as a share of the
+                                                 * lock's (its own set speed as it was locked) */
     float motor;                                /* seconds to reach a new speed (0: at once). Stop and start glide */
     float level;                                /* 0 .. 1; the gain is level squared */
     float pan;                                  /* 0 left .. 0.5 centre (both sides at full) .. 1 right */
@@ -77,6 +80,19 @@ typedef struct {
     uint8_t rec_on;                             /* the record head is down */
 } tp_params_t;
 
+/* the lock (tp_engine_t.lock; docs/DESIGN.md §4.2): every deck on one transport, as one tape machine. The main loop
+ * writes it at any time; the render reads it each block. Each deck runs at its ratio (tp_params_t.ratio) of the
+ * transport's speed, one motor gliding them all, so their speeds keep their proportions; and each has a place the
+ * lock holds for it, moved by the transport, its head (with its wow, flutter and snags) pulled back to it within a
+ * fraction of a second, so their places keep theirs. A deck whose motor is not at its share as the lock comes on
+ * (paused, or gliding) glides to it on its own and joins there. Off, each deck's own motor goes on from its speed */
+typedef struct {
+    uint8_t on;
+    uint8_t play;                               /* the transport runs (stopped: it glides to a halt over `motor`) */
+    float speed;                                /* its set speed, -4 .. 4: 1 as locked, < 0 backwards */
+    float motor;                                /* seconds to change its speed by 1 (0: at once) */
+} tp_lock_t;
+
 /* a deck's pages: the render owns a slot in CLEAN, DIRTY or FLUSHING (it reads them, and marks one it writes DIRTY, or
  * `again` while it is being written back); tp_stream owns EMPTY and LOADING */
 typedef struct {
@@ -91,7 +107,8 @@ typedef struct {
     tp_tape_t tape;
     tp_cache_t c;
     volatile uint8_t loaded;                    /* a tape is on (tp_load) */
-    volatile int32_t seek;                      /* -1, or where the head goes once the pages there are in (tp_seek) */
+    volatile int32_t seek;                      /* -1, or where the head goes once the pages there are in (tp_seek);
+                                                 * -2 its loop's start, with the others (tp_rewind) */
     uint32_t seek_wait;                         /* frames the seek has waited for them */
     /* a tape change (tp_change): the tape the head goes onto, when (TP_CHANGE_*: the render clears it as it changes),
      * the frames it has waited for the pages; and the loop the head runs round meanwhile (the render's copy of
@@ -135,9 +152,18 @@ typedef struct {
     /* the page lookups' memory within a render: two pages, by their first sector */
     uint32_t h_lba[2];
     uint8_t h_slot[2];
+    /* the lock's: the deck held by it (its speed the transport's times its ratio), the place it holds for the head (a
+     * sample and a fraction), and the loop it was in. A tape change at once on a held deck lands where that place
+     * puts it, cued a moment ahead (land: the new tape's sample, for the streamer; -1 none) for its pages to come in
+     * by the time the place gets there (lk_cue: tape samples to go) */
+    uint8_t lk_on;
+    int32_t lk_pos, lk_ls, lk_le;
+    float lk_frac, lk_cue;
+    volatile int32_t land;
     /* counts since tp_load (the screen's) */
     volatile uint32_t underruns;                /* blocks in which the head read a page that was not there */
     volatile uint32_t lost_writes;              /* samples recorded onto a page that was not there */
+    volatile uint32_t lk_lost;                  /* times the head was too far from the lock's place: put there */
 } tp_deck_t;
 
 /* the drive, as tp_stream uses it (the firmware: the USB drive's raw sectors; the tests: a simulated drive) */
@@ -156,6 +182,14 @@ typedef struct {
     uint8_t busy, op_deck, op_slot, op_write;
     uint32_t op_lba;
     uint8_t sync;                               /* tp_sync: write back every dirty page, the heads' own too */
+    /* the lock (main loop), and the render's: the transport's speed now and at the block's start, whether it was on */
+    tp_lock_t lock;
+    float lk_v, lk_v0;
+    uint8_t lk_was;
+    /* tp_rewind: waiting for every deck's pages at its loop's start (render: then all go, in one block) */
+    volatile uint8_t rewind;
+    uint8_t rewind_go;
+    uint32_t rewind_wait;
     /* counts */
     uint32_t reads, writes, io_errors;
     /* the send effects (fx.h): their settings (main loop), on once tp_fx_init gave them buffers */
@@ -181,6 +215,12 @@ void tp_change(tp_engine_t *e, uint32_t deck, const tp_tape_t *t, int when, uint
 /* the head to pos: the streamer loads the pages there first, and the head jumps once they are in (a quarter second at
  * most), the old place fading out over the splice's fade */
 void tp_seek(tp_engine_t *e, uint32_t deck, uint32_t pos);
+/* REWIND ALL: every deck's head to its loop's start (its end, going backwards), all in the same block once each one's
+ * pages there are in (a quarter second at most), the old places fading out; locked, their places go there too */
+void tp_rewind(tp_engine_t *e);
+/* the lock on or off: set tp_engine_t.lock's speed, play and motor and each deck's ratio first (this keeps them in
+ * place before the render sees it on) */
+void tp_lock(tp_engine_t *e, int on);
 int tp_stream(tp_engine_t *e, const tp_io_t *io);   /* 1 while a transfer is under way */
 void tp_sync(tp_engine_t *e, int on);           /* on: write back every dirty page; done when tp_dirty is 0 */
 uint32_t tp_dirty(const tp_engine_t *e);        /* pages recorded on and not yet on the drive */

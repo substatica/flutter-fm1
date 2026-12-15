@@ -86,7 +86,7 @@ see four empty decks, each saying NO TAPE.
 
 | Part | What it shows |
 | --- | --- |
-| Top line | The selected deck (TAPE 1), or for a moment what you just did. When a page has more than one set of dials, the set's name in orange follows. On the right are the four pages, HOME, TAPE, FX and EDIT, with the one shown in orange. A red mark there means a deck has dropped out since the start. |
+| Top line | The selected deck (TAPE 1), or for a moment what you just did. When a page has more than one set of dials, the set's name in orange follows, and while the decks are locked, LOCK and the transport's speed. On the right are the four pages, HOME, TAPE, FX and EDIT, with the one shown in orange. A red mark there means a deck has dropped out since the start. |
 | Cassettes | The four decks, 1 and 2 on top, 3 and 4 below. Each shows its tape's name, the tape winding from one spool to the other as the loop plays, and the hubs turning. The selected deck is orange. A shell edged in red has just dropped out (the stick was too slow for a moment). |
 | Under each cassette | Which way it's going (an arrow), or a pause sign. Then its speed and where it is in the loop. CUED means a change of tape is waiting for the loop to come round. MUTE in red means it's muted. |
 | Dials | The four dials of the page shown, for the selected deck: K1 to K4 under them, left to right. Ticks on the right show which set of the page you're on. |
@@ -213,6 +213,32 @@ has a tape if none is playing, or pauses them all. PRESET and the dials move eve
 so differences between the decks are kept. The decks' own keys aren't affected by SHIFT.
 
 ![SHIFT held: every cassette orange, and the top line says SHIFT: ALL TAPES](img/screen-shift.png "SHIFT held")
+
+### SEQ: lock and rewind all
+
+**Press SEQ** to lock the decks together, as if they were the reels of one tape machine. The SEQ light stays on, and
+the top line says LOCK and the transport's speed, which starts at ×1.00.
+
+- Each deck keeps the speed it had as a share of the transport's. PRESET and the SPEED dial now set the transport's
+  speed, so a deck at ×0.50 always runs at half the speed of one at ×1.00. Turn on through zero and they all play
+  backwards. The transport stops speeding up when its fastest deck reaches ×2.
+- The decks also keep their places against each other. Wow, flutter and snags still wander, and the lock pulls each
+  deck back into place within a fraction of a second.
+- PLAY, for any deck or with SHIFT, plays or pauses all the decks together. A deck that was paused when you locked
+  starts with the rest.
+- DRAG, PUSH and REVERSE act on the transport, so every deck slows, speeds up or turns round together.
+- MUTE, the levels, the sends, the character, THROW and DAMAGE stay each deck's own.
+- A new tape on a locked deck (TAPE) starts as far into its loop as the old one was. With CHANGE TAPE at AT LOOP,
+  it starts at its loop's start as the old one comes round, as it does unlocked.
+- Moving a deck's START or END moves that deck alone, and the lock holds it from where it lands.
+
+Press SEQ again to unlock. Each deck plays on at the speed it had, on its own again. To change one deck's speed
+against the others, unlock, change it, and lock again.
+
+**Hold SEQ** for half a second to rewind all. Every deck goes back to its loop's start (or its end, if it plays
+backwards), all at the same moment, with the splice's short fade. Rewind all works locked or unlocked.
+
+![Locked: LOCK X1.10 on the top line, and every deck's speed its share of it](img/screen-lock.png "SEQ: the decks locked")
 
 ---
 

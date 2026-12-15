@@ -551,6 +551,25 @@ the same files.
   tape stop bends down and dies away, and a parked head holds no level (tested).
 - **Tape speed (D3):** a tape's rate sets its base step (rate ÷ output rate), so a 22.05 kHz tape plays at the right
   pitch. Recording onto it averages pairs of input frames: a slower tape is darker, at half the bandwidth.
+- **The lock (`tp_lock_t`, SEQ: §6):** every deck on one transport, as the reels of one machine. The transport's
+  speed glides toward its set speed (0 stopped) on one motor, and a held deck runs at its ratio of it (its own speed
+  as the lock came on), so the speeds keep their proportions through every glide, stop and turn. Each held deck has
+  a place that the transport moves (a sample and a float fraction, advanced each block by its ratio times the
+  transport's speed across the block, round its loop), and its head is pulled toward it: the distance over 0.25 s
+  added to its step, at most 3 % of its speed (a third of a semitone). So wow, flutter and snags wander and come
+  back. A head 0.5 s of tape from its place (never, in the tests) is put there and counted (`lk_lost`). Each deck's
+  own glide can't do this: the Q16 steps round differently, and the wow and the snags random-walk. A deck not at its
+  share as the lock comes on (paused, or gliding) glides there on the lock's motor and is held from where it gets
+  there. After a jump (a seek, START moved, the loop's ends moved, a change at the loop) the place is where the head
+  lands. A change at once on a held deck is cued 0.15 s ahead of its place, so the streamer loads the pages there
+  first, and lands as far into the new loop as the place was into the old one (scaled by the tapes' rates). With
+  the lock off, each deck's own motor goes on from its speed. In `tape_test`, a minute of four decks (ratios 1, 0.5,
+  −0.75 and 1.5; tapes at 44.1, 22.05 and 48 kHz; the transport faster, stopped, turned round, slower, and ×2 at
+  once): every place within 0.13 samples of a double-precision model, the clean deck's head on its place, the heads
+  with wow or snags within 8 to 20 ms of tape, none lost, no dropouts.
+- **REWIND ALL (`tp_rewind`):** every deck to its loop's start (its end, going backwards). The streamer loads each
+  deck's pages there first; once all are in (or 0.25 s on) the render sends every deck there in the same block, each
+  old place fading out as a seek's does. Locked, the places go there too.
 
 ### 4.3 Recording
 
@@ -651,7 +670,9 @@ spare; the image 196 KB, with no loops in it. The library adds 27 KiB, 8.8 of th
 (the library page build before it: 409 KiB, the image 188 KB; the first M2 build, the rack filled at once with 64
 masters, 16.7; with 16, 9.9). With the library on the stick's top, its popups and its 15 px font (2026-12-13): the
 same RAM, 53 KiB free, the image 198 KB. With the preview: 16.6 KiB more (the ring in the pool), 36 KiB free past
-the spare, the image 200 KB. With exFAT: 0.7 KiB more RAM, 35.7 KiB free past the spare, the image 205 KB.
+the spare, the image 200 KB. With exFAT: 0.7 KiB more RAM, 35.7 KiB free past the spare, the image 205 KB. With
+SEQ's lock and REWIND ALL (the engine's lock state, a few words a deck): 192 B more, 35.5 KiB free past the spare,
+the image 210 KB.
 
 **The flash build, measured:** 365 KiB of the packed budget's 464 (RAM code 5 KiB, RAM 48, pool 312), 91 KiB free
 past the 8 KiB kept spare; the image 867 KB of the 881 KB slot (`app_end` 0xDC000, §9), 701 KiB of it eight loops.
@@ -748,6 +769,16 @@ selected and the controls are its:
     red. B3, F4, B4, F5 and F♯5 are unused and dark.
   - (Tried and changed: separate STOP and PLAY keys, then PAUSE and PLAY; one toggle is enough. Then PLAY and MUTE
     fixed either side of a configurable third key, until all three became live buttons.)
+- **SEQ: the lock and REWIND ALL** (asked for on the device, 2026-12-15). A press (let go within 500 ms) locks every
+  tape to one transport (§4.2), or unlocks them. SEQ's light is on while locked, and the top line says LOCK and the
+  transport's speed (LOCK X1.20, or LOCK alone where the pages leave no room). Locked, each tape's share is its speed
+  as the lock came on. The speeds shown are the shares to hundredths, and a trim keeps the rest, so a tape unlocked
+  goes on at exactly its speed. PRESET and SPEED turn the transport (100 as locked, stopping where the fastest tape
+  reaches ×2); PLAY (any tape's, or SHIFT's) plays or stops it, and a tape paused as it locked starts with it; DRAG,
+  PUSH and REVERSE, on any tape, are the transport's. MUTE, the levels, the sends, the character, THROW and DAMAGE
+  stay each tape's. TAPE on a locked deck lands as far into the new loop (with CHANGE TAPE at AT LOOP, at its start
+  as the old one comes round); START and END move that tape alone, and it is held from where it lands. To change
+  one tape's share: unlock, change it, lock. SEQ held 500 ms is REWIND ALL (once a hold), locked or not.
 - **SHIFT** (F3 and G5) glows at the platform's mid light (`plat_lights_mid`, "half brightness"), and both keys
   light while either is held. Held, the controls act on every tape: PLAY plays every loaded tape when none is playing, or pauses them all when any is
   (its light green while any plays); PRESET and the tapes' own dials move every tape's value by the same step, each clamped to its range (so
@@ -967,13 +998,15 @@ that `tests/host/stick_img.c` makes with FatFs (its masters ramps, frame i's sam
 simulator build checks every page it reads): **drive** (the USB PORT row, the speed test, pulled out, no file system:
 10 checks), **library** (masters onto the rack and refused, played and previewed off the stick, EDIT's zoom, STICK +
 TEST: 92), **rack** (`rack_full.py`: 71 masters in folders, the rack filled to 64, tapes taken off under playing
-decks: 73) and **dub** (Make dub at each speed, stopped, pulled out: 79; then `tests/host/stick_check.c` reads the
+decks: 73), **dub** (Make dub at each speed, stopped, pulled out: 79; then `tests/host/stick_check.c` reads the
 image back: every dub against its master's ramp halved in doubles, every cluster in one file, the masters
-untouched). Each runs on a FAT32 image, then on an exFAT one (`stick_img --exfat`: `drive-exfat` and so on), where
-`stick_check` counts the clusters in use in the allocation bitmap, as a file in one piece has no chain in the FAT.
+untouched) and **sync** (SEQ's lock on three masters, one paused and one at ×0.50: the transport turned, stopped and
+started, DRAGged, REWIND ALL, unlocked: 75). Each runs on a FAT32 image, then on an exFAT one
+(`stick_img --exfat`: `drive-exfat` and so on), where `stick_check` counts the clusters in use in the allocation
+bitmap, as a file in one piece has no chain in the FAT.
 A suite passes when every `expect` in it says ok. `sh tests/run_host_tests.sh screens` makes the manual's screenshots
 (`app/docs/img`) on a stick of demo loops made from sines and noise (`stick_img demo`), so no one's own audio is in
-them; `tests/host/png_pack.py` deflates them (~100 KB for the fifteen).
+them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
 
 ### 8.2 The debug log
 
@@ -1074,10 +1107,16 @@ them; `tests/host/png_pack.py` deflates them (~100 KB for the fifteen).
     off it.
   - **The library on REC (2026-12-15):** asked for on the device, in two steps. First OCT+ took choosing from SEL,
     so OCT+ and OCT− were forward and back, and SEL made a dub. Then SEL on the library page proved confusing (it
-    reads as "select"), so choosing went to a tap of REC and Make dub to REC held 500 ms,
+    reads as "select"), so choosing went to a tap of REC and Make dub to REC held 500 ms (as SEQ's hold rewinds),
     OCT− staying up a folder; OCT+ and SEL do nothing there. While a dub's speed is asked, REC makes it; while one
     is made, REC held twice (within 3 s) stops it. The suites' presses changed to match, and the library suite
     checks that OCT+ and SEL do nothing (94 checks).
+  - **SEQ: the lock and REWIND ALL (2026-12-15):** asked for on the device: a lock that keeps the loops' speeds and
+    places in proportion, every change of speed, direction or place acting on them all, and a rewind of every tape.
+    SEQ pressed locks (§6) and held rewinds all; the engine's side is in §4.2. `tape_test` checks rewind all (on
+    their own and locked: every deck in the same block, at its loop's start or end), a minute held, decks joining,
+    unlocking, and a change at once while held (it lands on its place, no dropout); the `sync` suite runs it in the
+    firmware (75 checks, FAT32 and exFAT).
   - **exFAT (2026-12-13):** sticks over 32 GB come formatted exFAT, and asking a player to format one FAT32 first
     loses them at the start. FatFs's exFAT is on (§3, File systems; `0002-exfat.patch`), the drive's log names the
     file system and its cluster size, and a WAV over 4 GiB is refused. In the simulator every suite runs on exFAT

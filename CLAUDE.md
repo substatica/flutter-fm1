@@ -23,8 +23,8 @@ Design: docs/DESIGN.md. Sources and licences: docs/SOURCES.md. Prior art: docs/I
 - `tests/`:
   - `tape_test.c` runs the engine over `sim_drive.h`, a simulated USB stick with latency and write stalls.
   - `render.c` takes a WAV in and writes a WAV out, to hear the engine.
-  - `host/`: the firmware's suites in the host simulator (`run_host_tests.sh`: drive, library, rack, dub, each on a
-    FAT32 and an exFAT stick; `screens` makes the manual's screenshots), over stick images `stick_img.c` makes,
+  - `host/`: the firmware's suites in the host simulator (`run_host_tests.sh`: drive, library, rack, dub, sync, each
+    on a FAT32 and an exFAT stick; `screens` makes the manual's screenshots), over stick images `stick_img.c` makes,
     `stick_check.c` checking the dubs after.
 - `app/docs/MANUAL.md` (the player's manual, its screenshots in `app/docs/img`) and `app/site/landing.md`: where
   fm1-base's site tool looks for them.

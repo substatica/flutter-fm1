@@ -108,6 +108,10 @@ One tape is selected (orange), and the controls are its:
     computer can't see the FM-1 (to update it, or for its log). Turn the row back to COMPUTER, then
     `python tools/flutter_log.py` shows what happened (switch the FM-1 off first and its log is lost).
 - **SAVE** opens the library (above); SAVE again goes back. **SHIFT + SAVE** saves the debug log to the flash instead.
+- **SEQ** locks the tapes together, as the reels of one machine (its light on, LOCK on the top line): each keeps its
+  speed as a share of the transport's and its place against the others, while PRESET, SPEED, PLAY, DRAG, PUSH and
+  REVERSE, on any tape, move them all. SEQ again unlocks, each tape going on at its speed. **SEQ held** half a second
+  rewinds all: every tape to its loop's start at the same moment, locked or not.
 
 B3, F4, B4, F5 and F♯5 aren't used yet.
 
@@ -128,11 +132,11 @@ B3, F4, B4, F5 and F♯5 aren't used yet.
   ```
 
 - Hear the engine: `build/tests/render IN.wav OUT.wav name=value ...` (see DESIGN §8).
-- The firmware in the host simulator (DESIGN §8.1): the stick, the library, the rack and Make dub, over stick
-  images made for them; and the manual's screenshots:
+- The firmware in the host simulator (DESIGN §8.1): the stick, the library, the rack, Make dub and the lock, over
+  stick images made for them; and the manual's screenshots:
 
   ```sh
-  sh tests/run_host_tests.sh                # drive, library, rack, dub
+  sh tests/run_host_tests.sh                # drive, library, rack, dub, sync
   sh tests/run_host_tests.sh screens        # app/docs/img, on a stick of demo loops
   ```
 - The firmware (Linux x86-64 or WSL, with JieLi's toolchain; see the script):

@@ -1,0 +1,139 @@
+# (tests/run_host_tests.sh: STICKIMG is stick_img's masters stick)
+# SEQ: the lock and REWIND ALL. Three masters off the stick on decks 1 to 3 (Rain on its 2 s loop, Bass, Drone C at
+# 48 kHz); tape 1 played, tape 2 at x0.50 and played, tape 3 paused. SEQ pressed: locked, the transport playing (tape
+# 3 starts with it), each tape held at its share; PRESET moves the transport (x1.20: the tapes at x1.20, x0.60, x1.20);
+# PLAY stops every tape and starts them again; DRAG on tape 1 slows them all, let go they come back; SEQ held: REWIND
+# ALL (every tape at its loop's start, still locked); SEQ pressed: unlocked, each tape at the speed it had, PRESET then
+# the selected tape's alone.
+wait 2700
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+turn K1 1
+wait 100
+usbh stick STICKIMG
+wait 500
+expect drive 1
+expect rack_stick 1
+tap SAVE
+wait 300
+expect lib_cur 0
+tap REC
+wait 400
+expect lib_rows 7
+turn SELECT 6
+wait 60
+tap REC
+wait 150
+turn SELECT -4
+wait 60
+tap REC
+wait 150
+turn SELECT 1
+wait 60
+tap REC
+wait 150
+expect rack 3
+expect deck1_tape 1
+expect deck2_tape 2
+expect deck3_tape 3
+tap SAVE
+wait 500
+expect lib_on 0
+tap PLAY
+wait 100
+turn SELECT 1
+wait 60
+turn PRESET -10
+wait 100
+expect deck2_set 50
+tap PLAY
+wait 800
+expect deck1_play 1
+expect deck2_play 1
+expect deck3_play 0
+expect deck1_speed 100
+expect deck2_speed 50
+expect deck3_speed 0
+expect lock 0
+tap SEQ
+wait 800
+expect lock 1
+expect lk_play 1
+expect lk_speed 100
+expect deck3_play 1
+expect deck1_held 1
+expect deck2_held 1
+expect deck3_held 1
+expect deck2_speed 50
+expect deck3_speed 100
+turn PRESET 4
+wait 800
+expect lk_speed 120
+expect deck1_set 120
+expect deck2_set 60
+expect deck3_set 120
+expect deck1_speed 120
+expect deck2_speed 60
+expect deck3_speed 120
+shot lock.png
+tap PLAY
+wait 1200
+expect lk_play 0
+expect deck1_play 0
+expect deck3_play 0
+expect deck1_speed 0
+expect deck2_speed 0
+expect deck1_held 1
+tap PLAY
+wait 1200
+expect lk_play 1
+expect deck1_speed 120
+expect deck2_speed 60
+key 3 down
+wait 1200
+expect deck1_speed <100
+expect deck2_speed <50
+expect deck1_speed >20
+key 3 up
+wait 1500
+expect deck1_speed 120
+expect deck2_speed 60
+press SEQ
+wait 800
+expect rewind 0
+expect deck1_ms >-1
+expect deck1_ms <400
+expect deck2_ms >-1
+expect deck2_ms <200
+expect deck3_ms >-1
+expect deck3_ms <400
+release SEQ
+wait 200
+expect lock 1
+expect deck1_held 1
+expect deck2_held 1
+expect deck3_held 1
+wait 3000
+expect deck1_lost 0
+expect deck2_lost 0
+expect deck3_lost 0
+expect deck1_under 0
+expect deck2_under 0
+expect deck3_under 0
+tap SEQ
+wait 300
+expect lock 0
+expect deck1_held 0
+expect deck1_speed 120
+expect deck2_speed 60
+expect deck3_speed 120
+turn PRESET -4
+wait 800
+expect deck2_set 40
+expect deck2_speed 40
+expect deck1_speed 120
+expect deck3_speed 120
+expect io_errors 0
+expect sk_ramp_bad 0

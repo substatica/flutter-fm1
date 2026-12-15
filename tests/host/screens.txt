@@ -4,7 +4,8 @@
 # to STICK, the stick in; SAVE's page: Bells, Drone, Pad and Pulse onto the rack (and decks 1 to 4), Vinyl refused, Beat
 # 120 and Beat 90 onto the rack, Pad played (PLAY: the preview), a dub of Pad at 7.5 ips asked for and made (TAPES/
 # made); the decks loaded (Pad, Bells, Beat 90, Drone: TAPE turned on each), played, their speeds and the pages' dials
-# turned; the pages, EDIT and its zoom, SHIFT held, the settings, TAPES.
+# turned; the pages, EDIT and its zoom, SHIFT held, SEQ's lock (PRESET: the transport at x1.10), the settings,
+# TAPES.
 wait 1300
 shot screen-boot.png
 wait 1500
@@ -173,6 +174,18 @@ wait 100
 shot screen-shift.png
 key 0 up
 wait 100
+tap SEQ
+wait 300
+turn PRESET 2
+wait 2500
+expect lock 1
+expect lk_speed 110
+expect deck1_held 1
+expect deck4_held 1
+shot screen-lock.png
+tap SEQ
+wait 300
+expect lock 0
 tap GLO
 wait 200
 turn SELECT -20

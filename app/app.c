@@ -673,6 +673,12 @@ static struct {
     uint8_t fxs[NFXS];                          /* %: the echo's feedback, tone and wobble, the reverb's time and
                                                  * damping, the chorus's rate and depth, the flanger's rate, depth
                                                  * and feedback */
+    /* SEQ's lock (lock_set): every tape on one transport. Each tape's speed is its share of the transport's (lk_ratio:
+     * its speed as the lock came on), speed[] that to hundredths, trim the rest (so a tape unlocked goes on as it
+     * was; 1 once its speed is turned) */
+    uint8_t lk, lk_play;                        /* the lock on; its transport runs */
+    int16_t lk_speed;                           /* the transport's speed, hundredths: 100 as locked (< 0: backwards) */
+    float lk_ratio[TP_DECKS], trim[TP_DECKS];
 } st;
 
 /* the waveforms wanted, in order (wave_next): the selected deck's tape, the four decks' (i 1 .. 4), then every tape of
@@ -787,10 +793,12 @@ static void apply(void)                         /* the settings to the engine (m
 {
     uint32_t k, i;
     float tmax = fx_echo_max(), motor = (float)cfg.motor_ds * 0.1f, drag = (float)cfg.drag_ds * 0.1f;
+    int lk_drag = 0, lk_push = 0;
     for (k = 0; k < TP_DECKS; k++) {
         tp_params_t *p = &eng.deck[k].p;
         const uint8_t *s = st.set[k];
-        p->speed = (float)st.speed[k] * 0.01f;
+        p->speed = (float)st.speed[k] * 0.01f * st.trim[k];
+        p->ratio = st.lk_ratio[k];
         p->motor = motor;
         p->level = st.mute[k] || (st.going >> k & 1u) ? 0.0f : (float)s[S_LEVEL] * 0.01f;   /* (the engine glides
                                                  * it) */
@@ -814,10 +822,14 @@ static void apply(void)                         /* the settings to the engine (m
         }
         for (i = 0; i < NLIVE; i++)             /* its live buttons held (two at once: both act) */
             if (st.held[k] >> i & 1u) {
-                if (cfg.live[i] == LB_DRAG) {   /* toward a stop, at the drag's rate (a touch: a dip) */
+                if (cfg.live[i] == LB_DRAG && st.lk) {   /* (locked: the transport's, below) */
+                    lk_drag = 1;
+                } else if (cfg.live[i] == LB_PUSH && st.lk) {
+                    lk_push = 1;
+                } else if (cfg.live[i] == LB_DRAG) {     /* toward a stop, at the drag's rate (a touch: a dip) */
                     p->speed = 0.0f;
                     p->motor = drag;
-                } else if (cfg.live[i] == LB_PUSH) {   /* toward twice the speed (an octave up) */
+                } else if (cfg.live[i] == LB_PUSH) {     /* toward twice the speed (an octave up) */
                     p->speed = fm_clampf(2.0f * p->speed, -4.0f, 4.0f);
                     p->motor = drag;
                 } else if (cfg.live[i] == LB_THROW) {  /* all of it into the echo (after the level) */
@@ -827,6 +839,15 @@ static void apply(void)                         /* the settings to the engine (m
                 }
             }
     }
+    /* the lock's transport: its speed and motor, DRAG and PUSH on any tape its */
+    eng.lock.speed = (float)st.lk_speed * 0.01f;
+    eng.lock.motor = motor;
+    eng.lock.play = st.lk_play;
+    if (lk_drag || lk_push) {
+        eng.lock.speed = lk_drag ? 0.0f : fm_clampf(2.0f * eng.lock.speed, -4.0f, 4.0f);
+        eng.lock.motor = drag;
+    }
+    tp_lock(&eng, st.lk);
     eng.fx.echo_time = fm_minf((float)st.time_ms * 0.001f, tmax);
     eng.fx.echo_fdbk = (float)FXS(D_FDBK) * 0.01f;
     eng.fx.echo_tone = (float)FXS(D_TONE) * 0.01f;
@@ -867,6 +888,7 @@ static void defaults(void)                      /* (after tp_fx_init: the effect
     for (k = 0; k < TP_DECKS; k++) {
         st.play[k] = 0;
         st.speed[k] = 100;
+        st.trim[k] = st.lk_ratio[k] = 1.0f;
         st.tape[k] = (uint8_t)(k < rack_n ? k : 0u);   /* (the rack's first four; a deck past them: none on) */
         for (i = 0; i < NS; i++)
             st.set[k][i] = SET0[i];
@@ -943,6 +965,10 @@ static void dbg_decks(void)
                 dbg_c2(st.speed[k], a), dbg_c2((int32_t)(d->speed * 100.0f), b), (uint32_t)d->pos, d->tape.len,
                 st.set[k][S_LEVEL], st.set[k][S_PAN], d->underruns);
     }
+    if (st.lk)
+        dbg_log("lock: the transport at x%s, %s; held %u%u%u%u, lost places %u %u %u %u", dbg_c2(st.lk_speed, a),
+                st.lk_play ? "playing" : "stopped", eng.deck[0].lk_on, eng.deck[1].lk_on, eng.deck[2].lk_on,
+                eng.deck[3].lk_on, eng.deck[0].lk_lost, eng.deck[1].lk_lost, eng.deck[2].lk_lost, eng.deck[3].lk_lost);
 }
 
 static void knob_flush(void);
@@ -1145,6 +1171,8 @@ static struct {
     uint32_t dub_stop_t;                        /* REC held while a dub is made (again within 3 s: stopped) */
     uint32_t rec_at;                            /* the library page's REC went down (held HOLD_MS: a dub, once) */
     uint8_t rec_long;
+    uint32_t seq_at;                            /* SEQ went down (held SEQ_LONG_MS: REWIND ALL, once) */
+    uint8_t seq_long;
     uint8_t shift;                              /* a SHIFT key held: PLAY, PRESET and the dials act on every tape */
     uint8_t knob_all;                           /* a dial turned with SHIFT: the log shows every tape's */
     uint8_t picking, pick, pick_deck;           /* HOME's TAPE turning: the rack's tape shown, on which deck */
@@ -1367,7 +1395,7 @@ static const char *rack_put(const char *at, const char *f)
     for (k = 0; k < TP_DECKS; k++)              /* onto the first empty deck, if one is (paused): so the first four
                                                  * chosen fill the four */
         if (!eng.deck[k].loaded && !(ui.picking && ui.pick_deck == k)) {
-            st.play[k] = 0;
+            st.play[k] = st.lk ? st.lk_play : 0u;   /* (locked: with the others) */
             change_tape(k, r);
             rack_onto = (uint8_t)(k + 1u);
             break;
@@ -1504,11 +1532,31 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             *got = d->loaded;
         else if (!strcmp(what + 6, "tape"))     /* (the rack's tape it plays, from 1; 0: none, or not the rack's) */
             *got = rack_of(d) == TP_NONE ? 0 : (int)rack_of(d) + 1;
+        else if (!strcmp(what + 6, "play"))
+            *got = st.play[what[4] - '1'];
+        else if (!strcmp(what + 6, "set"))      /* (its speed set, hundredths; the motor's now) */
+            *got = st.speed[what[4] - '1'];
+        else if (!strcmp(what + 6, "speed"))
+            *got = (int)(d->speed * 100.0f + (d->speed < 0.0f ? -0.5f : 0.5f));
+        else if (!strcmp(what + 6, "held"))     /* (the lock holds it; places it lost) */
+            *got = d->lk_on;
+        else if (!strcmp(what + 6, "lost"))
+            *got = (int)d->lk_lost;
+        else if (!strcmp(what + 6, "ms"))       /* (its head, ms from its loop's start) */
+            *got = d->loaded ? ((int)d->pos - (int)st.lstart[st.tape[what[4] - '1']]) * 1000 / (int)d->tape.rate : 0;
         else
             return 0;
         return 1;
     }
-    if (!strcmp(what, "rack"))
+    if (!strcmp(what, "lock"))
+        *got = st.lk;
+    else if (!strcmp(what, "lk_speed"))
+        *got = st.lk_speed;
+    else if (!strcmp(what, "lk_play"))
+        *got = st.lk_play;
+    else if (!strcmp(what, "rewind"))           /* (REWIND ALL waiting for its pages) */
+        *got = eng.rewind;
+    else if (!strcmp(what, "rack"))
         *got = (int)rack_n;
     else if (!strcmp(what, "rack_stick"))
         *got = rack_stick;
@@ -1776,13 +1824,22 @@ static void knob_flush(void)                    /* a turn not logged yet: logged
     }
 }
 
+static void lock_speeds(void);
+static int32_t lock_most(void);
 static void speed_turn(int32_t e)               /* the selected tape's speed (SHIFT: every tape's, each moved the
-                                                 * same), through 0 into reverse */
+                                                 * same), through 0 into reverse; locked, the transport's (every
+                                                 * tape's in proportion) */
 {
     uint32_t k;
-    for (k = 0; k < TP_DECKS; k++)
-        if (k == st.sel || ui.shift)
+    if (st.lk) {
+        st.lk_speed = (int16_t)clamp(st.lk_speed + SPEED_STEP[cfg.step] * e, -lock_most(), lock_most());
+        lock_speeds();
+    }
+    for (k = 0; k < TP_DECKS && !st.lk; k++)
+        if (k == st.sel || ui.shift) {
             st.speed[k] = (int16_t)clamp(st.speed[k] + SPEED_STEP[cfg.step] * e, -200, 200);
+            st.trim[k] = 1.0f;
+        }
     if (ui.shift)
         ui.knob_all = 1;
     apply();
@@ -1941,10 +1998,16 @@ static void page_say(void)                      /* the page, and which set of it
 
 static int32_t wrap(int32_t v, int32_t n) { return ((v % n) + n) % n; }
 
-static void tape_play(uint32_t k, int on)       /* one tape plays or pauses (the motor glides; it stays where it is) */
+static void lock_play(int on);
+static void tape_play(uint32_t k, int on)       /* one tape plays or pauses (the motor glides; it stays where it is);
+                                                 * locked, the transport (every tape) */
 {
     char t[8];
     tape_word(t, k);
+    if (st.lk) {
+        lock_play(!st.lk_play);
+        return;
+    }
     if (!eng.deck[k].loaded) {
         app_say(t, "NO TAPE");
         return;
@@ -1960,6 +2023,10 @@ static void tape_play(uint32_t k, int on)       /* one tape plays or pauses (the
 static void all_play(int on)                    /* every tape there is plays, or pauses */
 {
     uint32_t k;
+    if (st.lk) {
+        lock_play(on);
+        return;
+    }
     for (k = 0; k < TP_DECKS; k++)
         if (eng.deck[k].loaded)
             st.play[k] = (uint8_t)(on != 0);
@@ -1970,9 +2037,19 @@ static void all_play(int on)                    /* every tape there is plays, or
     ui.redraw = 1;
 }
 
-static void tape_reverse(uint32_t k)            /* REVERSE: the same speed the other way (the motor glides round) */
+static void tape_reverse(uint32_t k)            /* REVERSE: the same speed the other way (the motor glides round);
+                                                 * locked, the transport's (every tape turns round) */
 {
     char t[8];
+    if (st.lk) {
+        st.lk_speed = (int16_t)-st.lk_speed;
+        lock_speeds();
+        apply();
+        app_say("ALL TAPES", st.lk_speed < 0 ? "REVERSE" : "FORWARD");
+        dbg_log("lock: the transport %s", st.lk_speed < 0 ? "reversed" : "forward again");
+        ui.redraw = ui.redraw_set = 1;
+        return;
+    }
     st.speed[k] = (int16_t)-st.speed[k];
     apply();
     tape_word(t, k);
@@ -1990,6 +2067,94 @@ static void tape_mute(uint32_t k, int on)       /* a tape muted (its level, and 
     app_say(t, on ? "MUTE" : "UNMUTE");
     dbg_log("tape %u %s", k + 1u, on ? "muted" : "unmuted");
     ui.redraw = 1;
+}
+
+/* SEQ: the lock, pressed (every tape on one transport, as one machine: docs/DESIGN.md §4.2), and REWIND ALL, held.
+ * Locked, each tape runs at its share of the transport's speed (its own as the lock came on) and keeps its place
+ * against the others; PLAY, PRESET, SPEED, REVERSE, DRAG and PUSH, on any tape, move the transport (MUTE, the levels,
+ * the sends, the character, THROW and DAMAGE stay each tape's). Unlocked, each tape goes on at its speed, its own */
+#define HOLD_MS 500u                            /* a button held this long does its other thing (SEQ: REWIND ALL; REC on
+                                                 * the library page: a dub), once a hold */
+static void lock_speeds(void)                   /* each tape's speed, its share of the transport's (to hundredths) */
+{
+    uint32_t k;
+    for (k = 0; k < TP_DECKS; k++) {
+        float v = st.lk_ratio[k] * (float)st.lk_speed;
+        st.speed[k] = (int16_t)(v >= 0.0f ? v + 0.5f : v - 0.5f);
+        st.trim[k] = st.speed[k] ? v / (float)st.speed[k] : 1.0f;
+    }
+}
+
+static int32_t lock_most(void)                  /* the transport's fastest, hundredths: no tape past x2 (x4 at most) */
+{
+    uint32_t k;
+    float r = 0.5f;
+    for (k = 0; k < TP_DECKS; k++) {
+        float a = st.lk_ratio[k] < 0.0f ? -st.lk_ratio[k] : st.lk_ratio[k];
+        r = a > r ? a : r;
+    }
+    return (int32_t)(200.0f / r);
+}
+
+static void lock_play(int on)                   /* the transport runs, or stops (every tape's motor glides) */
+{
+    uint32_t k, n = 0;
+    for (k = 0; k < TP_DECKS; k++)
+        if (eng.deck[k].loaded) {
+            st.play[k] = (uint8_t)(on != 0);
+            n++;
+        }
+    if (!n) {
+        app_say("LOCK", "NO TAPES");
+        return;
+    }
+    st.lk_play = (uint8_t)(on != 0);
+    apply();
+    app_say("ALL TAPES", on ? "PLAY" : "PAUSE");
+    dbg_log("lock: the transport %s", on ? "plays" : "stops");
+    dl.next = plat_ms() + 1000u;
+    ui.redraw = 1;
+}
+
+static void lock_set(int on)
+{
+    uint32_t k;
+    char a[4][12], b[12];
+    if (on && !st.lk) {                         /* each tape's share, its speed now; the transport playing if any tape
+                                                 * was (then a paused one starts with it) */
+        st.lk_play = playing() != 0u;
+        st.lk_speed = 100;
+        for (k = 0; k < TP_DECKS; k++) {
+            st.lk_ratio[k] = (float)st.speed[k] * 0.01f * st.trim[k];
+            if (eng.deck[k].loaded)
+                st.play[k] = st.lk_play;
+        }
+        lock_speeds();
+    }
+    st.lk = (uint8_t)(on != 0);
+    apply();
+    app_say("LOCK", on ? "ON" : "OFF");
+    if (on)
+        dbg_log("lock on: tapes at x%s x%s x%s x%s, %s", dbg_c2(st.speed[0], a[0]), dbg_c2(st.speed[1], a[1]),
+                dbg_c2(st.speed[2], a[2]), dbg_c2(st.speed[3], a[3]), st.lk_play ? "playing" : "stopped");
+    else
+        dbg_log("lock off at x%s; lost places %u %u %u %u", dbg_c2(st.lk_speed, b), eng.deck[0].lk_lost,
+                eng.deck[1].lk_lost, eng.deck[2].lk_lost, eng.deck[3].lk_lost);
+    ui.redraw = ui.redraw_head = ui.redraw_set = 1;
+}
+
+static void rewind_all(void)                    /* every tape to its loop's start (its end, backwards), at once */
+{
+    uint32_t k, n = 0;
+    for (k = 0; k < TP_DECKS; k++)
+        n += eng.deck[k].loaded;
+    if (!n) {
+        app_say("REWIND ALL", "NO TAPES");
+        return;
+    }
+    tp_rewind(&eng);
+    app_say("REWIND ALL", "");
+    dbg_log("SEQ held: REWIND ALL, %u tapes%s", n, st.lk ? " (locked)" : "");
 }
 
 /* the settings page (GLO): a row a setting; SELECT picks one, K1-K4 change it (ALGO does nothing there); GLO again, or
@@ -2059,8 +2224,6 @@ static void cfg_turn(int32_t e)                 /* the row's setting, a detent a
     apply();
     ui.cfg_dirty = ui.redraw_cfg = 1;
 }
-
-#define HOLD_MS 500u                            /* REC held this long on the library page: a dub (once a hold) */
 
 /* the library page (SAVE), in place of the tapes: the folder listed, a row an entry (".." first, but at the stick's
  * top; then its folders, then its WAVs and its other sound files (dim, their extension shown: they do not play), each
@@ -2396,6 +2559,15 @@ static int input(void)                          /* 1: a control was touched (a p
                 pick_turn(e);
             act = 1;
         }
+    if (pressed >> B_SEQ & 1u) {                /* SEQ: let go within HOLD_MS, the lock on or off; held, REWIND ALL */
+        ui.seq_at = plat_ms();
+        ui.seq_long = 0;
+    } else if ((btn >> B_SEQ & 1u) && !ui.seq_long && plat_ms() - ui.seq_at >= HOLD_MS) {
+        ui.seq_long = 1;
+        rewind_all();
+    } else if ((ui.btn >> B_SEQ & 1u) && !(btn >> B_SEQ & 1u) && !ui.seq_long) {
+        lock_set(!st.lk);
+    }
     if ((pressed >> B_SAVE & 1u) && shift)      /* SHIFT + SAVE: the debug log saved to the flash */
         app_say("LOG", dbg_save("SHIFT + SAVE") ? "NOT SAVED" : "SAVED");
     else if (pressed >> B_SAVE & 1u)            /* SAVE: the library page, or back, at once (a hold that saved the log,
@@ -2405,13 +2577,14 @@ static int input(void)                          /* 1: a control was touched (a p
     {                                           /* the page's button lit, the other pages' dim; PLAY green while the
                                                  * selected tape plays (SHIFT: while any does); the keys as above
                                                  * (TAPE_KEY), the flash 2 Hz */
-        uint32_t use = 1u << B_SAVE | 1u << B_GLO | LED_PLAY_GREEN, lit, sk = SHIFT_KEYS, kl = shift ? sk : 0u,
-                 mid = shift ? 0u : sk, off = plat_ms() / 250u & 1u ? 0u : ~0u;
+        uint32_t use = 1u << B_SAVE | 1u << B_GLO | 1u << B_SEQ | LED_PLAY_GREEN, lit, sk = SHIFT_KEYS,
+                 kl = shift ? sk : 0u, mid = shift ? 0u : sk, off = plat_ms() / 250u & 1u ? 0u : ~0u;
         for (k = 0; k < NPAGES; k++)
             use |= 1u << PAGE_BTN[k];
         if (ui.lib_on)                          /* (the library page's own: REC, OCT-) */
             use |= 1u << B_REC | 1u << B_OCTDN;
-        lit = (btn & use) | 1u << (ui.cfg_on ? B_GLO : ui.lib_on ? B_SAVE : PAGE_BTN[st.page]);
+        lit = (btn & use) | 1u << (ui.cfg_on ? B_GLO : ui.lib_on ? B_SAVE : PAGE_BTN[st.page]) |
+              (st.lk ? 1u << B_SEQ : 0u);       /* (SEQ: lit while locked) */
         if (ui.lib_on && !shift ? pv.on != 0u : shift ? playing() != 0u : st.play[st.sel] && eng.deck[st.sel].loaded)
             lit |= LED_PLAY_GREEN;              /* (the library page: while its preview is on) */
         for (k = 0; k < TP_DECKS; k++) {        /* a tape's three: the selected tape's lit, the others' at the mid
@@ -2788,6 +2961,17 @@ static void draw_head(void)
         x = cv_text(x, 1, &FONT_T, t, C_LABEL);
         if (PAGE_SETS[st.page] > 1u)
             x = cv_text(x + 8, 1, &FONT_T, SET_NAME[st.page][st.bank[st.page]], C_SEL);
+    }
+    if (st.lk && now >= ui.msg_until && !ui.cfg_on && !ui.lib_on) {   /* locked: LOCK and the transport's speed (as
+                                                 * locked: X1.00), where the pages leave room for it */
+        uint32_t n = cat(t, 0, sizeof t, "LOCK X");
+        int32_t room = l;
+        dbg_c2(st.lk_speed, t + n);
+        for (k = 0; k < NPAGES; k++)
+            room -= text_w(&FONT_T, PAGE_NAME[k]) + 8;
+        if (x + 8 + text_w(&FONT_T, t) + 8 > room)   /* (no room: LOCK alone) */
+            t[4] = 0;
+        x = cv_text(x + 8, 1, &FONT_T, t, C_SEL);
     }
     if (ui.lib_on) {                            /* the library page: the folder listed, on the right (its start cut
                                                  * off to fit) */

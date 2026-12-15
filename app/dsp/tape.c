@@ -17,6 +17,12 @@ static void (*volatile const tp_fence)(void) = tp_nop;
 #define TP_SEEK_WAIT 0.25f                      /* seconds a seek waits for its pages at most, then jumps anyway */
 #define TP_RUNWAY ((int32_t)TP_PAGE - 1)        /* a jump's landing: tape the head has in before it goes (tp_lands) */
 #define TP_FLUSH_SLACK 8192.0f                  /* output frames: a read needed later than this lets a write go first */
+#define TP_SEEK_START (-2)                      /* tp_deck_t.seek: to the loop's start, with the others (tp_rewind) */
+#define TP_LOCK_LEAD 0.15f                      /* seconds: a locked deck's change cued this far ahead of its place */
+#define TP_LOCK_TAU 0.25f                       /* seconds: the lock pulls a head back to its place at this pace */
+#define TP_LOCK_PULL 0.03f                      /* ... changing its speed by this share of it at most (a third of a
+                                                 * semitone) */
+#define TP_LOCK_LOST 0.5f                       /* seconds of tape: a head this far from its place is put there */
 
 /* ------------------------------------------------------------------------------------------------ helpers --- */
 static inline float tp_sinq(float x) { return tp_sin(0.25f * x); }   /* sin(pi x / 2): a fade's gain, x 0..1 */
@@ -263,18 +269,37 @@ static float tp_mod(tp_engine_t *e, tp_deck_t *d, uint32_t n)
 
 static inline int32_t tp_q16(float x) { return (int32_t)(x * 65536.0f + (x >= 0.0f ? 0.5f : -0.5f)); }
 
+/* the lock's place for a held deck's head, on the new tape of a change: as far into its loop as the place is into the
+ * old one's (scaled by the tapes' rates), `ahead` tape samples on */
+static int32_t tp_lk_place(const tp_deck_t *d, int32_t ls, int32_t le, int32_t nls, int32_t nle, float ahead)
+{
+    float off = ((float)(d->lk_pos - ls) + d->lk_frac + ahead) * (float)d->next.rate / (float)d->tape.rate;
+    int32_t l = nle - nls, o = (int32_t)off;
+    (void)le;
+    if (o >= l || o < 0) {
+        o %= l;
+        if (o < 0)
+            o += l;
+    }
+    return nls + o;
+}
+
 /* a change at once (TP_CHANGE_NOW), as a seek: once the new tape's pages at its loop's start are in (or it has waited
- * TP_SEEK_WAIT), the head goes there, and the old tape's place becomes the tail (its fade the caller's) */
+ * TP_SEEK_WAIT), the head goes there, and the old tape's place becomes the tail (its fade the caller's). On a held
+ * deck (land set: tp_lk_cued), where its lock's place is now, just past the cue */
 static int tp_change_now(tp_engine_t *e, tp_deck_t *d, uint32_t n)
 {
-    int32_t ls, le, s = 0;
+    int32_t ls, le, s = 0, ols, ole;
     if (tp_span(d->next.len, d->p.loop_start, d->p.loop_end, &ls, &le)) {
-        s = tp_way(d) < 0 ? le - 1 : ls;
+        s = d->land >= 0 ? tp_wrap(d->land, ls, le) : tp_way(d) < 0 ? le - 1 : ls;
         if (!tp_lands(d, &d->next, s, tp_way(d), ls, le) && (float)d->next_wait < TP_SEEK_WAIT * e->out_rate) {
             d->next_wait += n;
             return 0;
         }
+        if (d->land >= 0 && tp_region(d, &ols, &ole))
+            s = tp_lk_place(d, ols, ole, ls, le, 0.0f);
     }
+    d->land = -1;
     if (d->tape.rate && d->next.rate != d->tape.rate)   /* (the motor's glide goes on from the same speed) */
         d->inc_last = (int32_t)((float)d->inc_last * (float)d->next.rate / (float)d->tape.rate);
     d->tail_tape = d->tape;
@@ -290,6 +315,86 @@ static int tp_change_now(tp_engine_t *e, tp_deck_t *d, uint32_t n)
     return 1;
 }
 
+/* a change at once on a held deck (the lock on): cued TP_LOCK_LEAD ahead of its place on the transport (land, so the
+ * streamer loads the pages there first); 1 once the place has come to it, or it has waited that and TP_SEEK_WAIT
+ * more (the transport stopped or turned: then where the place is, the pages there or not) */
+static int tp_lk_cued(tp_engine_t *e, tp_deck_t *d, uint32_t n)
+{
+    int32_t ls, le, nls, nle;
+    if (!tp_region(d, &ls, &le) || !tp_span(d->next.len, d->p.loop_start, d->p.loop_end, &nls, &nle))
+        return 1;
+    if (d->land < 0) {
+        float v = d->p.ratio * e->lk_v * (float)d->tape.rate / e->out_rate, ahead = v * TP_LOCK_LEAD * e->out_rate;
+        d->land = tp_lk_place(d, ls, le, nls, nle, ahead);
+        d->lk_cue = tp_abs(ahead);
+        d->next_wait = 0;
+    }
+    if (d->lk_cue > 0.0f) {                     /* (the place's advance counts it down: come to it, the wait for the
+                                                 * pages starts afresh, tp_change_now's) */
+        if ((float)d->next_wait < (TP_LOCK_LEAD + TP_SEEK_WAIT) * e->out_rate) {
+            d->next_wait += n;
+            return 0;
+        }
+        d->lk_cue = 0.0f;                       /* (waited it all: at once) */
+        d->next_wait = (uint32_t)(TP_SEEK_WAIT * e->out_rate) + 1u;
+    }
+    return 1;
+}
+
+/* the lock's transport, each block: its speed gliding toward its set speed (0 stopped) at 1 a `motor`; the lock just
+ * on, it starts at its set speed (the decks at their shares join at once); just off, every deck is its own again */
+static void tp_lock_step(tp_engine_t *e, uint32_t n)
+{
+    const tp_lock_t *L = &e->lock;
+    float target, step;
+    uint32_t k;
+    if (!L->on) {
+        if (e->lk_was)
+            for (k = 0; k < TP_DECKS; k++) {
+                e->deck[k].lk_on = 0;
+                e->deck[k].land = -1;
+            }
+        e->lk_was = 0;
+        return;
+    }
+    target = L->play ? tp_clampf(L->speed, -TP_MAX_SPEED, TP_MAX_SPEED) : 0.0f;
+    if (!e->lk_was) {
+        e->lk_v = target;
+        e->lk_was = 1;
+    }
+    e->lk_v0 = e->lk_v;
+    if (L->motor <= 0.0f)
+        e->lk_v0 = e->lk_v = target;            /* (the whole block at it, as the heads' steps jump) */
+    else {
+        step = (float)n / (L->motor * e->out_rate);
+        if (e->lk_v < target)
+            e->lk_v = e->lk_v + step < target ? e->lk_v + step : target;
+        else if (e->lk_v > target)
+            e->lk_v = e->lk_v - step > target ? e->lk_v - step : target;
+    }
+}
+
+/* REWIND ALL (tp_rewind): go (rewind_go, this block) once every deck sent has its pages at its loop's start (its end,
+ * going backwards), or TP_SEEK_WAIT on */
+static void tp_rewind_ready(tp_engine_t *e, uint32_t n)
+{
+    uint32_t k;
+    int ready = 1;
+    for (k = 0; k < TP_DECKS; k++) {
+        tp_deck_t *d = &e->deck[k];
+        int32_t ls, le, way;
+        if (!d->loaded || d->seek != TP_SEEK_START || !tp_region(d, &ls, &le))
+            continue;
+        way = tp_way(d);
+        if (!tp_lands(d, &d->tape, way < 0 ? le - 1 : ls, way, ls, le))
+            ready = 0;
+    }
+    if (ready || (float)e->rewind_wait >= TP_SEEK_WAIT * e->out_rate)
+        e->rewind_go = 1;
+    else
+        e->rewind_wait += n;
+}
+
 static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint32_t n)
 {
     const tp_params_t *p = &d->p;
@@ -297,11 +402,12 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
     uint32_t j, frac, fade_len;
     float base, target, step, sp, mod, g0, g1, gain, gl, gr, pan, pre, rec, wear, age_a = 0.0f, hiss = 0.0f, sat_g = 0.0f,
           sat_m = 0.0f, inv_n = 1.0f / (float)n, se, sv, sc, sf, cg[6], dg[6], fg = 0.0f, fr2 = 0.0f, finv = 0.0f,
-          s1, s2, fw, dfw;
-    int miss = 0, writing, ignore = 0, fmode, fprime = 0, changed = 0, ready = 0;
+          s1, s2, fw, dfw, motor, pull = 0.0f;
+    int miss = 0, writing, ignore = 0, fmode, fprime = 0, changed = 0, ready = 0, jumped = 0;
+    const int lk = e->lock.on != 0;             /* (the lock: the transport's motor, and the place it holds) */
 
     d->h_lba[0] = d->h_lba[1] = TP_NONE;
-    if (d->next_on == TP_CHANGE_NOW)
+    if (d->next_on == TP_CHANGE_NOW && (!lk || !d->lk_on || tp_lk_cued(e, d, n)))
         changed = tp_change_now(e, d, n);
     if (d->next_on == TP_CHANGE_NONE) {         /* the loop's ends as set (while a change waits, the old tape's) */
         d->rs = p->loop_start;
@@ -327,10 +433,12 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
         ready = tp_lands(d, &d->next, s, way, nls, nle);
     }
     /* a seek (tp_seek) jumps once the pages there are in (the streamer loads them first), or TP_SEEK_WAIT on; the
-     * old place fades out behind it as the loop point's tail does */
-    if (d->seek >= 0) {
-        int32_t s = tp_wrap(d->seek < len ? d->seek : len - 1, ls, le);
-        if (tp_lands(d, &d->tape, s, tp_way(d), ls, le) || (float)d->seek_wait >= TP_SEEK_WAIT * e->out_rate) {
+     * old place fades out behind it as the loop point's tail does. REWIND ALL's (tp_rewind), to the loop's start (its
+     * end, going backwards), as the others go (rewind_go: tp_rewind_ready) */
+    if (d->seek >= 0 || (d->seek == TP_SEEK_START && e->rewind_go)) {
+        int rw = d->seek == TP_SEEK_START;
+        int32_t s = rw ? (tp_way(d) < 0 ? le - 1 : ls) : tp_wrap(d->seek < len ? d->seek : len - 1, ls, le);
+        if (rw || tp_lands(d, &d->tape, s, tp_way(d), ls, le) || (float)d->seek_wait >= TP_SEEK_WAIT * e->out_rate) {
             d->tail_tape = d->tape;
             d->tail_pos = d->pos;
             d->tail_frac = d->frac;
@@ -340,6 +448,7 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
             d->w_fresh = 1;
             d->seek = -1;
             d->seek_wait = 0;
+            jumped = 1;
         } else {
             d->seek_wait += n;
         }
@@ -349,29 +458,56 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
     if (pos < ls || pos >= le)
         pos = tp_wrap(pos, ls, le);
 
-    /* the motor: toward the set speed at 1 (speed unit) per `motor` seconds */
+    /* the motor: toward the set speed at 1 (speed unit) per `motor` seconds. Locked: a held deck at its share of the
+     * transport's (tp_lock_step); one not held yet glides to that on its own, and is held from where it gets there */
     base = (float)d->tape.rate / e->out_rate;
-    target = p->play ? tp_clampf(p->speed, -TP_MAX_SPEED, TP_MAX_SPEED) : 0.0f;
-    if (p->motor <= 0.0f)
-        d->speed = target;
+    motor = lk ? e->lock.motor : p->motor;
+    if (lk && d->lk_on)
+        d->speed = tp_clampf(p->ratio * e->lk_v, -TP_MAX_SPEED, TP_MAX_SPEED);
     else {
-        step = (float)n / (p->motor * e->out_rate);
-        if (d->speed < target)
-            d->speed = d->speed + step < target ? d->speed + step : target;
-        else if (d->speed > target)
-            d->speed = d->speed - step > target ? d->speed - step : target;
+        target = lk ? tp_clampf(p->ratio * e->lk_v, -TP_MAX_SPEED, TP_MAX_SPEED)
+                    : p->play ? tp_clampf(p->speed, -TP_MAX_SPEED, TP_MAX_SPEED) : 0.0f;
+        if (motor <= 0.0f)
+            d->speed = target;
+        else {
+            step = (float)n / (motor * e->out_rate);
+            if (d->speed < target)
+                d->speed = d->speed + step < target ? d->speed + step : target;
+            else if (d->speed > target)
+                d->speed = d->speed - step > target ? d->speed - step : target;
+        }
+        if (lk && d->speed == target) {
+            d->lk_on = 1;
+            jumped = 1;                         /* (its place where it is: below) */
+        }
     }
     sp = d->speed;
+    /* held: the head pulled toward its place (a share of the speed at most; none at a standstill), or put there if it
+     * is far off (it should never be) */
+    if (lk && d->lk_on && !jumped && !changed && d->lk_ls == ls && d->lk_le == le) {
+        float err = (float)(d->lk_pos - pos) + d->lk_frac - (float)frac * (1.0f / 65536.0f), most;
+        if (err > 0.5f * (float)l)
+            err -= (float)l;
+        else if (err < -0.5f * (float)l)
+            err += (float)l;
+        if (tp_abs(err) > TP_LOCK_LOST * (float)d->tape.rate) {
+            d->lk_lost++;
+            jumped = 1;
+        } else {
+            most = TP_LOCK_PULL * tp_abs(sp * base);
+            pull = tp_clampf(err * (1.0f / (TP_LOCK_TAU * e->out_rate)), -most, most);
+        }
+    }
     /* the step glides across the block from the last block's (the motor and the wobble, no zipper); an instant motor
      * jumps to its speed */
-    inc0 = p->motor <= 0.0f ? tp_q16(sp * base * (1.0f + d->mod_last)) : d->inc_last;
+    inc0 = motor <= 0.0f ? tp_q16(sp * base * (1.0f + d->mod_last) + pull) : d->inc_last;
     mod = tp_mod(e, d, n);
-    inc1 = tp_q16(sp * base * (1.0f + mod));
+    inc1 = tp_q16(sp * base * (1.0f + mod) + pull);
     d->inc_last = inc1;
     d->mod_last = mod;
     /* the head hears the tape move: near a standstill it fades with the speed (no level held from a stopped tape) */
     g1 = tp_abs(sp) >= TP_STILL ? 1.0f : tp_abs(sp) * (1.0f / TP_STILL);
-    g0 = p->motor <= 0.0f ? g1 : d->move_g;
+    g0 = motor <= 0.0f ? g1 : d->move_g;
     d->move_g = g1;
 
     pre = tp_clampf(p->pre, 0.0f, 1.0f);
@@ -482,6 +618,7 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
                 pos = tp_wrap(fwd ? ls + over : le - 1 - over, ls, le);
                 d->seek = -1;
                 d->w_fresh = 1;
+                jumped = 1;                     /* (held: its place goes on from here) */
                 writing = 0;                    /* (the record head lifts across it, down again next block) */
                 if (r0 && d->tape.rate != r0) { /* the step at the new tape's rate */
                     float k = (float)d->tape.rate / (float)r0;
@@ -575,6 +712,27 @@ static void tp_deck_render(tp_engine_t *e, tp_deck_t *d, const int32_t *in, uint
     d->frac = frac;
     d->flt_s1 = s1;
     d->flt_s2 = s2;
+    /* the lock's place: held, moved on by the transport (its speed across the block, as the head's glides), round the
+     * loop as the head goes; else, or after a jump (a seek, a change, the loop's ends moved, just held), where the head
+     * is. A change cued (tp_lk_cued) counts down as the place comes to it */
+    if (lk && d->lk_on && !jumped && !changed && d->lk_ls == ls && d->lk_le == le) {
+        float adv = p->ratio * base * (float)n * 0.5f * (e->lk_v0 + e->lk_v), f = d->lk_frac + adv;
+        int32_t w = (int32_t)f;
+        if ((float)w > f)
+            w--;
+        d->lk_pos = tp_wrap(d->lk_pos + w, ls, le);
+        d->lk_frac = f - (float)w;
+        if (d->land >= 0 && d->lk_cue > 0.0f) {
+            d->lk_cue -= tp_abs(adv);
+            if (d->lk_cue <= 0.0f)
+                d->next_wait = 0;
+        }
+    } else {
+        d->lk_pos = pos;
+        d->lk_frac = (float)frac * (1.0f / 65536.0f);
+    }
+    d->lk_ls = ls;
+    d->lk_le = le;
     if (miss && (g0 > 0.0f || g1 > 0.0f))      /* (a stopped head is silent: a page it waits for is not heard, as at
                                                  * its loop's start, END turned onto pages not yet in) */
         d->underruns++;
@@ -586,9 +744,16 @@ void tp_render(tp_engine_t *e, const int32_t *in, int32_t *out, uint32_t n)
         uint32_t m = n > TP_BLOCK_MAX ? TP_BLOCK_MAX : n, j, k;
         for (j = 0; j < m; j++)
             e->mix[0][j] = e->mix[1][j] = e->bus[0][j] = e->bus[1][j] = e->bus[2][j] = e->bus[3][j] = 0.0f;
+        tp_lock_step(e, m);
+        if (e->rewind)
+            tp_rewind_ready(e, m);
         for (k = 0; k < TP_DECKS; k++)
             if (e->deck[k].loaded)
                 tp_deck_render(e, &e->deck[k], in, m);
+        if (e->rewind_go) {                     /* (REWIND ALL done: every deck sent has gone) */
+            e->rewind = e->rewind_go = 0;
+            e->rewind_wait = 0;
+        }
         if (e->fx_on)
             fx_process(&e->fx, e->bus[0], e->bus[1], e->bus[2], e->bus[3], e->mix[0], e->mix[1], m);
         for (j = 0; j < m; j++) {
@@ -607,7 +772,7 @@ void tp_render(tp_engine_t *e, const int32_t *in, int32_t *out, uint32_t n)
 /* --------------------------------------------------------------------------------------------- main loop --- */
 void tp_defaults(tp_params_t *p)
 {
-    p->speed = 1.0f;
+    p->speed = p->ratio = 1.0f;
     p->motor = 0.3f;
     p->level = 0.85f;
     p->pan = 0.5f;
@@ -636,6 +801,7 @@ void tp_init(tp_engine_t *e, tp_page_t *pages, float out_rate)
         }
         tp_defaults(&d->p);
         d->seek = -1;
+        d->land = -1;
         d->dir = 1;
         d->drop_env = d->flake_env = 1.0f;
         d->rng = 0x9E3779B9u * (k + 1u);
@@ -669,7 +835,9 @@ void tp_load(tp_engine_t *e, uint32_t deck, const tp_tape_t *t, uint32_t pos)
     d->w_fresh = 1;
     d->w_lp = 0.0f;
     d->g_fresh = 1;
-    d->underruns = d->lost_writes = 0;
+    d->lk_on = 0;                               /* (locked: it joins as its motor gets to its share) */
+    d->land = -1;
+    d->underruns = d->lost_writes = d->lk_lost = 0;
     TP_BARRIER();
     d->loaded = 1;
 }
@@ -689,6 +857,7 @@ void tp_change(tp_engine_t *e, uint32_t deck, const tp_tape_t *t, int when, uint
         d->next = *t;
         d->next_wait = 0;
     }
+    d->land = -1;                               /* (held: cued afresh, tp_lk_cued) */
     d->p.loop_start = loop_start;
     d->p.loop_end = loop_end;
     TP_BARRIER();
@@ -696,6 +865,25 @@ void tp_change(tp_engine_t *e, uint32_t deck, const tp_tape_t *t, int when, uint
 }
 
 void tp_seek(tp_engine_t *e, uint32_t deck, uint32_t pos) { e->deck[deck].seek = (int32_t)pos; }
+
+void tp_rewind(tp_engine_t *e)
+{
+    uint32_t k;
+    e->rewind = 0;
+    TP_BARRIER();
+    for (k = 0; k < TP_DECKS; k++)
+        if (e->deck[k].loaded)
+            e->deck[k].seek = TP_SEEK_START;
+    e->rewind_wait = 0;
+    TP_BARRIER();
+    e->rewind = 1;
+}
+
+void tp_lock(tp_engine_t *e, int on)
+{
+    TP_BARRIER();
+    e->lock.on = (uint8_t)(on != 0);
+}
 
 void tp_sync(tp_engine_t *e, int on) { e->sync = on != 0; }
 
@@ -733,21 +921,25 @@ static void tp_need_add(const tp_tape_t *t, tp_need_t *w, int32_t i, uint32_t di
 static void tp_needs(const tp_deck_t *d, tp_need_t *w)
 {
     const tp_tape_t *t = &d->tape;
-    int32_t ls, le, q, dir = tp_way(d), nls, nle;
+    int32_t ls, le, q, dir = tp_way(d), nls, nle, sk = d->seek;
     uint32_t k, dist = 0, wrapped = 0, fade = d->fade_len;
     uint8_t when = d->next_on;
     w->n = 0;
     if (!tp_region(d, &ls, &le))
         return;
-    if (d->seek >= 0) {                         /* a seek's pages first: the head waits for them */
-        int32_t len = (int32_t)d->tape.len, s = tp_wrap(d->seek < len ? d->seek : len - 1, ls, le);
+    if (sk >= 0 || sk == TP_SEEK_START) {       /* a seek's pages first: the head waits for them (REWIND ALL's: at the
+                                                 * loop's start, or its end going backwards) */
+        int32_t len = (int32_t)d->tape.len,
+                s = sk == TP_SEEK_START ? (dir < 0 ? le - 1 : ls) : tp_wrap(sk < len ? sk : len - 1, ls, le);
         tp_need_add(t, w, tp_wrap(s - 2, ls, le), 0);
         tp_need_add(t, w, tp_wrap(s + 2, ls, le), 0);
         tp_need_add(t, w, tp_wrap(s + dir * TP_RUNWAY, ls, le), 0);
     }
     if ((when == TP_CHANGE_NOW || when == TP_CHANGE_LOOP) &&
-        tp_span(d->next.len, d->p.loop_start, d->p.loop_end, &nls, &nle)) {   /* a change's, where the head lands */
-        int32_t s = dir < 0 ? nle - 1 : nls;
+        tp_span(d->next.len, d->p.loop_start, d->p.loop_end, &nls, &nle)) {   /* a change's, where the head lands (a
+                                                 * held deck's: where it is cued, tp_lk_cued) */
+        int32_t land = d->land,
+                s = when == TP_CHANGE_NOW && land >= 0 ? tp_wrap(land, nls, nle) : dir < 0 ? nle - 1 : nls;
         tp_need_add(&d->next, w, tp_wrap(s - 2, nls, nle), 0);
         tp_need_add(&d->next, w, tp_wrap(s + 2, nls, nle), 0);
         tp_need_add(&d->next, w, tp_wrap(s + dir * TP_RUNWAY, nls, nle), 0);

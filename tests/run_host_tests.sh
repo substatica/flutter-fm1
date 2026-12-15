@@ -7,10 +7,11 @@
 #   rack      the rack filled to 64 from folders, tapes taken off under playing decks, the stick pulled out
 #   dub       Make dub at each speed, stopped, the stick pulled out; then the image checked by tests/host/stick_check.c
 #             (every dub against its master, no cluster shared or lost, the masters untouched)
+#   sync      SEQ: the lock (three tapes on one transport: PRESET, PLAY, DRAG) and REWIND ALL, held
 # Each on a FAT32 stick, then on an exFAT one (SUITE-exfat). Then the manual's screenshots, with "screens" (a FAT32
 # stick of demo loops; app/docs/img).
 #
-#   sh tests/run_host_tests.sh [--no-build] [--fat32 | --exfat] [SUITE ...]   (all four suites, on both, by default)
+#   sh tests/run_host_tests.sh [--no-build] [--fat32 | --exfat] [SUITE ...]   (all five suites, on both, by default)
 #   sh tests/run_host_tests.sh [--no-build] screens
 #
 # Linux or WSL, with the host build's needs (fm1-base's README). The outputs (screens, logs, images) go in
@@ -32,7 +33,7 @@ while :; do
     esac
 done
 SUITES="$*"
-[ -n "$SUITES" ] || SUITES="drive library rack dub"
+[ -n "$SUITES" ] || SUITES="drive library rack dub sync"
 mkdir -p $OUT
 if [ $BUILD = 1 ]; then
     sh tools/build.sh --host > $OUT/host_build.log 2>&1 || { tail -40 $OUT/host_build.log; exit 1; }
@@ -93,6 +94,9 @@ for fs in $FSS; do
                 diff $c/files0.txt $c/files1.txt | head -10
                 failed=1
             fi ;;
+        sync)
+            $OUT/stick_img $MK masters $OUT/sync$X.img > /dev/null
+            run sync$X tests/host/sync.txt $OUT/sync$X.img ;;
         screens)
             [ $fs = fat32 ] || continue                 # (the manual's: once)
             $OUT/stick_img demo $OUT/demo.img > /dev/null
@@ -102,7 +106,7 @@ for fs in $FSS; do
             cp $OUT/screens/shots/*.png app/docs/img/
             echo "screens: $(ls $OUT/screens/shots | wc -l) in app/docs/img" ;;
         *)
-            echo "no suite $s (drive, library, rack, dub, screens)"
+            echo "no suite $s (drive, library, rack, dub, sync, screens)"
             exit 2 ;;
         esac
     done
