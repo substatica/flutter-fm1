@@ -626,21 +626,21 @@ void app_blit_gap(void) { stream_pump(); }
 /* A button a page of options under the tapes, in sets of four (ALGO scrolls a page's sets, ticks on the right):
  * K1-K4 turn the selected tape's (the effects' own, on FX: the four tapes'). A dial turns a tape's own setting (S_*: %
  * in st.set), its speed, the echo's time, or one of the effects' (% in st.fxs) */
-enum { PG_HOME, PG_TAPE, PG_FX, PG_EDIT, NPAGES };
-static const char *const PAGE_NAME[NPAGES] = {"HOME", "TAPE", "FX", "EDIT"};
-static const uint8_t PAGE_BTN[NPAGES] = {B_HOME, B_ENV, B_FX, B_EDIT};
+enum { PG_HOME, PG_TAPE, PG_FX, PG_EDIT, PG_SOLO, NPAGES };
+static const char *const PAGE_NAME[NPAGES] = {"HOME", "TAPE", "FX", "EDIT", "SOLO"};
+static const uint8_t PAGE_BTN[NPAGES] = {B_HOME, B_ENV, B_FX, B_EDIT, B_SEL};
 enum { S_LEVEL, S_PAN, S_ECHO, S_VERB, S_CHORUS, S_FLANGE, S_WOW, S_FLUTTER, S_AGE, S_SAT, S_DAMAGE, S_FILTER,
        S_WOBBLE, NS,
-       D_SPEED = NS, D_START, D_END, D_TAPE, D_TIME, D_FDBK, D_TONE, D_WOBBLE, D_SIZE, D_DAMP, D_CRATE, D_CDEPTH, D_FRATE,
+       D_SPEED = NS, D_START, D_END, D_TAPE, D_M1, D_M2, D_M3, D_M4, D_TIME, D_FDBK, D_TONE, D_WOBBLE, D_SIZE, D_DAMP, D_CRATE, D_CDEPTH, D_FRATE,
        D_FDEPTH, D_FFDBK,
        D_NONE };
 #define NFXS (D_NONE - D_FDBK)
 #define FXS(d) st.fxs[(d) - D_FDBK]
 static const char *const DIAL_NAME[D_NONE] = {
     "LEVEL", "PAN", "ECHO", "VERB", "CHORUS", "FLANGER", "WOW", "FLUTTER", "AGE", "SAT", "DAMAGE", "FILTER", "WOBBLE",
-    "SPEED", "START", "END", "TAPE", "TIME", "FDBK", "TONE", "WOBBLE", "SIZE", "DAMP", "RATE", "DEPTH", "RATE", "DEPTH", "FDBK"};
+    "SPEED", "START", "END", "TAPE", "TAPE 1", "TAPE 2", "TAPE 3", "TAPE 4", "TIME", "FDBK", "TONE", "WOBBLE", "SIZE", "DAMP", "RATE", "DEPTH", "RATE", "DEPTH", "FDBK"};
 #define NSETS 6
-static const uint8_t PAGE_SETS[NPAGES] = {1, 2, 6, 1};
+static const uint8_t PAGE_SETS[NPAGES] = {1, 2, 6, 1, 1};
 static const uint8_t DIALS[NPAGES][NSETS][4] = {
     {{D_TAPE, S_LEVEL, D_SPEED, S_WOBBLE}},     /* (the deck's tape, through the rack) */
     {{S_WOW, S_FLUTTER, S_AGE, S_SAT},
@@ -652,9 +652,10 @@ static const uint8_t DIALS[NPAGES][NSETS][4] = {
      {D_CRATE, D_CDEPTH, D_NONE, D_NONE},       /* the chorus */
      {D_FRATE, D_FDEPTH, D_FFDBK, D_NONE}},     /* the flanger */
     {{D_START, D_END, S_PAN, D_NONE}},
+    {{D_M1, D_M2, D_M3, D_M4}},                 /* SOLO (SEL): each tape on (right) or muted (left) */
 };
 static const char *const SET_NAME[NPAGES][NSETS] = {   /* (said as ALGO turns to it) */
-    {""}, {"CHARACTER", "DAMAGE"}, {"SENDS", "FILTER", "ECHO", "REVERB", "CHORUS", "FLANGER"}, {""}};
+    {""}, {"CHARACTER", "DAMAGE"}, {"SENDS", "FILTER", "ECHO", "REVERB", "CHORUS", "FLANGER"}, {""}, {""}};
 
 static struct {
     uint8_t sel;                                /* the selected tape: PLAY, PRESET and K1-K4 are its */
@@ -1180,6 +1181,8 @@ static struct {
     uint8_t rec_long;
     uint32_t seq_at;                            /* SEQ went down (held SEQ_LONG_MS: REWIND ALL, once) */
     uint8_t seq_long;
+    uint32_t sel_at;                            /* SEL went down (held HOLD_MS: the selected tape soloed, once) */
+    uint8_t sel_long;
     uint8_t shift;                              /* a SHIFT key held: PLAY, PRESET and the dials act on every tape */
     uint8_t knob_all;                           /* a dial turned with SHIFT: the log shows every tape's */
     uint8_t picking, pick_deck;                 /* HOME's TAPE turning: the rack's tape shown (-1: EMPTY), on which
@@ -1550,6 +1553,8 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             *got = st.speed[what[4] - '1'];
         else if (!strcmp(what + 6, "speed"))
             *got = (int)(d->speed * 100.0f + (d->speed < 0.0f ? -0.5f : 0.5f));
+        else if (!strcmp(what + 6, "mute"))
+            *got = st.mute[what[4] - '1'];
         else if (!strcmp(what + 6, "echo"))     /* (its sends and filter, %) */
             *got = st.set[what[4] - '1'][S_ECHO];
         else if (!strcmp(what + 6, "verb"))
@@ -1568,6 +1573,8 @@ int app_expect(const char *what, int *got)      /* (app.h) */
     }
     if (!strcmp(what, "lock"))
         *got = st.lk;
+    else if (!strcmp(what, "page"))             /* (the page shown: 0 HOME .. 4 SOLO) */
+        *got = st.page;
     else if (!strcmp(what, "echo_time"))        /* (the echo's time, ms: the effects' own) */
         *got = st.time_ms;
     else if (!strcmp(what, "ask"))              /* (SHIFT + FX asking: the deck, from 1; SHIFT + SAVE: 5; 0: none) */
@@ -1742,6 +1749,13 @@ static void knob_text(uint32_t j, char *t, const char **unit)   /* K(j+1)'s valu
         *unit = "S";
         return;
     }
+    if (d >= D_M1 && d <= D_M4) {               /* SOLO: the tape on, or muted */
+        const char *w = st.mute[d - D_M1] ? "MUTE" : "ON";
+        for (v = 0; w[v]; v++)
+            t[v] = w[v];
+        t[v] = 0;
+        return;
+    }
     if (d == D_TIME) {
         v = st.time_ms;
         *unit = "MS";
@@ -1783,6 +1797,7 @@ static float knob_frac(uint32_t j)              /* the value's bar: 0 .. 1 (PAN,
                                   ? (float)((pick ? (uint32_t)ui.pick : st.tape[st.sel]) + 1u) / (float)rack_n : 0.0f
               : d == D_START || d == D_END ? (len ? (float)(d == D_START ? st.lstart[r] : st.lend[r]) / (float)len
                                                   : 0.0f)
+              : d >= D_M1 && d <= D_M4 ? (st.mute[d - D_M1] ? 0.0f : 1.0f)
               : d == D_TIME ? (float)st.time_ms / (fx_echo_max() * 1000.0f)
               : d == D_FDBK ? (float)FXS(d) * (1.0f / 105.0f)
               : d >= D_FDBK ? (float)FXS(d) * 0.01f
@@ -1907,6 +1922,7 @@ static void loop_turn(uint32_t d, int32_t e)
 }
 
 static void pick_turn(int32_t e);               /* (HOME's TAPE: below) */
+static void tape_mute(uint32_t k, int on);      /* (SOLO's dials: below) */
 static void knob_turn(uint32_t j, int32_t e)
 {
     uint32_t d = dial(j), k;
@@ -1922,6 +1938,12 @@ static void knob_turn(uint32_t j, int32_t e)
     }
     if (d == D_START || d == D_END) {
         loop_turn(d, e);
+        return;
+    }
+    if (d >= D_M1 && d <= D_M4) {               /* SOLO: right on, left muted (SHIFT or not: that tape's) */
+        if (!st.mute[d - D_M1] != (e > 0))
+            tape_mute(d - D_M1, e < 0);
+        ui.redraw_set = 1;
         return;
     }
     if (d == D_TIME) {                          /* the effects': the four tapes' own */
@@ -2162,6 +2184,24 @@ static void tape_mute(uint32_t k, int on)       /* a tape muted (its level, and 
     app_say(t, on ? "MUTE" : "UNMUTE");
     dbg_log("tape %u %s", k + 1u, on ? "muted" : "unmuted");
     ui.redraw = 1;
+}
+
+/* SEL held: the selected tape soloed, every other muted (it unmuted); already the only one on, every tape unmuted.
+ * (SEL pressed: the SOLO page, each tape's MUTE on a dial) */
+static void solo(void)
+{
+    char t[8];
+    uint32_t k, alone = !st.mute[st.sel];
+    for (k = 0; k < TP_DECKS; k++)
+        if (k != st.sel && !st.mute[k])
+            alone = 0;
+    for (k = 0; k < TP_DECKS; k++)
+        st.mute[k] = (uint8_t)(!alone && k != st.sel);
+    apply();
+    tape_word(t, st.sel);
+    app_say(alone ? "SOLO OFF" : "SOLO", alone ? "ALL TAPES ON" : t);
+    dbg_log(alone ? "solo off: every tape unmuted" : "tape %u soloed", st.sel + 1u);
+    ui.redraw = ui.redraw_set = 1;
 }
 
 /* SEQ: the lock, pressed (every tape on one transport, as one machine: docs/DESIGN.md §4.2), and REWIND ALL, held.
@@ -2663,6 +2703,13 @@ static int input(void)                          /* 1: a control was touched (a p
                 pick_turn(e);
             act = 1;
         }
+    if (pressed >> B_SEL & 1u) {                /* SEL: the SOLO page (as a page's button, above); held, SOLO */
+        ui.sel_at = plat_ms();
+        ui.sel_long = 0;
+    } else if ((btn >> B_SEL & 1u) && !ui.sel_long && plat_ms() - ui.sel_at >= HOLD_MS) {
+        ui.sel_long = 1;
+        solo();
+    }
     if (pressed >> B_SEQ & 1u) {                /* SEQ: let go within HOLD_MS, the lock on or off; held, REWIND ALL */
         ui.seq_at = plat_ms();
         ui.seq_long = 0;

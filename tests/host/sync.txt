@@ -252,3 +252,53 @@ expect deck2_echo 0
 expect deck2_verb 20
 expect echo_time 450
 expect io_errors 0
+# SOLO: SEL the page (K1-K4: each tape on, right, or muted, left); SEL held, tape 1 soloed; held again (it the only
+# one on), every tape on
+tap SEL
+wait 200
+expect page 4
+expect deck1_mute 0
+turn K2 -1
+wait 100
+expect deck2_mute 1
+turn K2 -1
+wait 100
+expect deck2_mute 1
+turn K2 1
+wait 100
+expect deck2_mute 0
+turn K3 -1
+wait 100
+expect deck3_mute 1
+press SEL
+wait 700
+release SEL
+wait 100
+expect page 4
+expect deck1_mute 0
+expect deck2_mute 1
+expect deck3_mute 1
+expect deck4_mute 1
+tap SEL
+wait 200
+expect deck2_mute 1
+press SEL
+wait 700
+release SEL
+wait 100
+expect deck1_mute 0
+expect deck2_mute 0
+expect deck3_mute 0
+expect deck4_mute 0
+turn K1 -1
+wait 100
+expect deck1_mute 1
+press SEL
+wait 700
+release SEL
+wait 100
+expect deck1_mute 0
+expect deck2_mute 1
+tap HOME
+wait 100
+expect page 0

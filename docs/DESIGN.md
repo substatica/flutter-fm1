@@ -850,6 +850,9 @@ selected and the controls are its:
   (`sk_page`, into a map of its own, `SK_PRE`, so a dub being made goes on), into a ring of four, as the stick has
   time: before a dub's and the waveforms' reads, after the engine's; a page not there in time holds it, silent
   (counted: "frames held" in the log).
+- **SEL** opens SOLO, a page whose four dials are the four tapes' MUTE (`D_M1`..`D_M4`: right on, left muted; the
+  same mute as the MUTE live button). **SEL held** (`HOLD_MS`) solos the selected tape (`solo`): every other muted,
+  it unmuted; when it is already the only one on, every tape unmuted. (2026-12-15; SEL did nothing before.)
 - **SHIFT + FX** resets the selected tape's sends and FILTER to `SET0`'s, asked first on the top line (RESET TAPE n
   FX? SHIFT+FX: YES): SHIFT + FX again within `ASK_MS` (3 s) resets them; any other press, or the time, calls it
   off. The effects' own settings (echo, reverb, chorus, flanger), shared by the four tapes, stay. (2026-12-15)

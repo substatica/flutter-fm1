@@ -72,6 +72,8 @@ One tape is selected (orange), and the controls are its:
   - **EDIT:** the loop's start and end, and pan. The tapes give way to the selected tape's waveform, with the start
     and end marked on it and the tape outside them faded; while you turn the start or end it zooms in round it.
     Moving the start sends the tape there.
+  - **SEL**, SOLO: each tape on or muted, a dial each (right on, left muted). **SEL held** solos the selected tape;
+    held again, with it the only one on, every tape is on again.
 - **The keys:** the lowest and the highest, F3 and G5, are both **SHIFT** (either one, so either hand has it). Then each tape has five keys in a row: live button 1, a select key,
   live button 2, a select key, live button 3. Left to right the groups are tapes 1, 3, 2 and 4, so each half of the
   keyboard is a column of the screen, top tape first, and the top tapes have their live buttons on black keys, the

@@ -254,6 +254,7 @@ sets, and each page remembers its set.
 | ENV | TAPE | CHARACTER: WOW, FLUTTER, AGE (dulling, as an old tape) and SAT (saturation). Then DAMAGE: dropouts and motor snags. |
 | FX | FX | SENDS: how much of the deck goes to the ECHO, VERB, CHORUS and FLANGER. VERB is 20 at first and the rest 0. Then FILTER (turn left from OFF for a low-pass, right for a high-pass), then the effects' own: ECHO (TIME, FDBK, TONE, WOBBLE), REVERB (SIZE, DAMP), CHORUS (RATE, DEPTH), FLANGER (RATE, DEPTH, FDBK). There's one of each effect, so their own dials are the same for every deck. |
 | EDIT | EDIT | START, END and PAN, with the tape's waveform in place of the cassettes (below). |
+| SEL | SOLO | TAPE 1 to TAPE 4: each deck ON, or MUTE. Turn right to hear it, left to mute it (below). |
 
 ![The TAPE page: CHARACTER, with WOW, FLUTTER, AGE and SAT under the cassettes](img/screen-tape.png "TAPE: the tape's character")
 
@@ -284,6 +285,17 @@ the tape outside them faded, and the head as a white line. The top right gives t
 - While you turn START or END, and for two seconds after, the waveform zooms in to about a second around it, so you
   can place it on a beat.
 - **SHIFT** moves every deck's start or end together.
+
+### SOLO
+
+**Press SEL** for the SOLO page: its four dials are the four decks, ON or MUTE, whichever deck is selected. A muted
+deck goes silent, its sends too, but its motor runs on, so it comes back in time. It says MUTE under its cassette.
+
+**Hold SEL** for half a second to solo the selected deck: it plays and every other deck is muted. If it's already
+the only one on, holding SEL turns every deck back on. Mutes made by a deck's MUTE live button are the same
+mutes, so either way works.
+
+![The SOLO page: TAPE 1, 2 and 4 ON, TAPE 3 MUTE, and MUTE under the third cassette](img/screen-solo.png "SOLO: tape 3 muted")
 - **PAN** places the deck from left to right.
 
 ![EDIT zoomed in round END at 6.80 s: ZOOM 6.42 TO 7.56 S](img/screen-zoom.png "EDIT zoomed in while END turns")
