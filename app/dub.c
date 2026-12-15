@@ -292,7 +292,7 @@ static void dub_pump(void)
             dub.ipg++;
         }
     }
-    if (dub.state != DB_RUN || io_asked)
+    if (dub.state != DB_RUN || io_asked || pv_wants())   /* (the engine's turn first, then the preview's) */
         return;
     if (dub.pend == DUB_NONE && dub.ipg >= dub.in_pages) {
         dub_end();

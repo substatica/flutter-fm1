@@ -287,6 +287,7 @@ static int wave_next(void)
 
 /* a stick's masters' waveforms (stream_pump, the engine wanting no page): a page at a time off the stick, its frames
  * summed as they come (stick.c's sk_sink); one that will not read is left flat from there */
+static int pv_wants(void);                      /* (preview.c: its ring wants a page) */
 static void wave_pump(void)
 {
     int r;
@@ -302,8 +303,9 @@ static void wave_pump(void)
         }
         wave.page++;
     }
-    if (io_asked || zoom_wants())
-        return;                                 /* (the engine's turn first, then the zoom's) */
+    if (io_asked || zoom_wants() || pv_wants())
+        return;                                 /* (the engine's turn first, then the zoom's and the preview's: a long
+                                                 * tape's waveform, minutes of pages, kept the preview silent) */
     if (!wave.on && !wave_next())
         return;
     sk_sink = wave_sink;

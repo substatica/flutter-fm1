@@ -1117,6 +1117,11 @@ them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
     was made (none late, the dub checked after as before); the rack suite's PLAY on the page (a deck paused) moved
     off it.
   - **The library on REC (2026-12-15):** asked for on the device, in two steps. First OCT+ took choosing from SEL,
+    On the device (2026-12-15) it went silent after a few tapes were on the rack: its log ("no page heard after 1
+    s ... stick busy") showed a 6-minute tape's waveform holding the stick, its reads each beginning the next, so the
+    preview's first page never began. The waveforms' reads and a dub's now give way while the preview wants a page
+    (its ring is 4 pages, so they still have most of the stick). The simulator's stick is too quick to show it; the
+    dub suite plays a preview while a 60 s tape's waveform is read.
     so OCT+ and OCT− were forward and back, and SEL made a dub. Then SEL on the library page proved confusing (it
     reads as "select"), so choosing went to a tap of REC and Make dub to REC held 500 ms (as SEQ's hold rewinds),
     OCT− staying up a folder; OCT+ and SEL do nothing there. While a dub's speed is asked, REC makes it; while one

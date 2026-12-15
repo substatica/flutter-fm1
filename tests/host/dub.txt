@@ -238,3 +238,21 @@ expect dub_failed 2
 expect rack 1
 expect sk_errors 1
 shot d9-again.png
+# the preview while a long tape's waveform is read (Long take, 60 s, onto the rack: its waveform minutes of pages on
+# the device): Drone C heard at once, the waveform's reads giving way to it
+turn SELECT 2
+wait 60
+tap REC
+wait 150
+expect rack 2
+turn SELECT -1
+wait 60
+tap PLAY
+wait 600
+expect pv_play 1
+wait 1000
+expect pv_pages >10
+expect pv_under 0
+tap PLAY
+wait 200
+expect pv_play 0
