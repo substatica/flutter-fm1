@@ -1,0 +1,160 @@
+--- a/tools/make_site.py
++++ b/tools/make_site.py
+@@ -2,6 +2,8 @@
+ # SPDX-License-Identifier: MPL-2.0
+ # Copyright (C) 2026 Charles Vestal (from fm1-ctl and fm1-fomni)
+ # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments (product_of, strip_module: Felucca's)
++# Changes for flutter (MPL-2.0, as the file), marked "(flutter)": --no-emu, a site with no emulator (no emu/, and no
++# Emulator link in the pages' header)
+ """Make a firmware's site (GitHub Pages) from its app directory and a release package:
+ 
+   index.html                  the front page (APP_DIR/site/landing.md, with {{VERSION}} and {{PKG}} filled in; its
+@@ -9,7 +11,8 @@
+   install/index.html          the web installer (web/installer.html, with fm1ports.js, fm1pkg.js, fm1ota.js and the
+                               package's metadata inlined; Chrome or Edge, Web MIDI)
+   manual/index.html, img/     the manual (APP_DIR/docs/MANUAL.md, its images from APP_DIR/docs/img), if there is one
+-  emu/                        the firmware in the browser (APP_DIR/build/emu: tools/build.py APP_DIR --web)
++  emu/                        the firmware in the browser (APP_DIR/build/emu: tools/build.py APP_DIR --web); not with
++                              --no-emu (flutter)
+   words/                      the screen reader's words files (APP_DIR/web/words), every one ever made
+   fonts/                      Barlow (SIL OFL), which emu/, mirror/ and backup/ load as ../fonts/fonts.css
+   mirror/index.html           the screen mirror (web/mirror/index.html, with fm1ports.js inlined), with mirror = true
+@@ -23,7 +26,7 @@
+                               package (tools/build.py): the installer writes it after the firmware
+   firmware/m-bootloader-X.Y.fwsc  m-bootloader (MIT), which the installer offers after the firmware
+ 
+-  tools/make_site.py APP_DIR APP_DIR/build/NAME-VERSION.fwsc VERSION OUT_DIR
++  tools/make_site.py APP_DIR APP_DIR/build/NAME-VERSION.fwsc VERSION OUT_DIR [--no-emu]
+ 
+ The package must be a release build (tools/build.py APP_DIR --release VERSION): its identity, fm1.toml's id_prefix and
+ six digits, is what the installer checks the download against and what the FM-1 reports after the install. From
+@@ -120,13 +123,14 @@
+     return out
+ 
+ 
+-def page(md, dst, conf, home):
++def page(md, dst, conf, home, emu=True):
+     args = [sys.executable, str(SRC / "tools" / "manual_html.py"), str(md), str(dst), "--name", conf["name"],
+             "--repo", conf.get("repo", ""), "--tagline", conf.get("tagline", "")]
++    args += [] if emu else ["--no-emu"]           # (flutter)
+     subprocess.run(args + (["--home"] if home else []), check=True, capture_output=True)
+ 
+ 
+-def main(app, pkg, version, out):
++def main(app, pkg, version, out, emu_on=True):
+     app, pkg, out = Path(app).resolve(), Path(pkg), Path(out)
+     conf = read_conf(app / "fm1.toml")
+     conf.setdefault("name", app.name)
+@@ -138,7 +142,7 @@
+     if b"FELUCCA-LOADER-1" not in raw:
+         raise SystemExit(f"{pkg}: no update loader in it")
+     emu = app / "build" / "emu"
+-    if not (emu / "app.wasm").exists():
++    if emu_on and not (emu / "app.wasm").exists():
+         raise SystemExit(f"no {emu}/app.wasm: run tools/build.py {app} --web (needs Emscripten)")
+     name = f"{file_name}-{re.sub(r'[^A-Za-z0-9.-]', '-', version)}.fwsc"
+     if out.exists():
+@@ -193,17 +197,18 @@
+     filled = out / "_landing.md"                    # the version and the package's file name, known only now
+     filled.write_text(landing.read_text(encoding="utf-8").replace("{{VERSION}}", version).replace("{{PKG}}", name),
+                       encoding="utf-8")
+-    page(filled, out / "index.html", conf, True)
++    page(filled, out / "index.html", conf, True, emu_on)
+     filled.unlink()
+     if (app / "site" / "img").is_dir():
+         shutil.copytree(app / "site" / "img", out / "img")
+     manual = app / "docs" / "MANUAL.md"
+     if manual.exists():
+         (out / "manual").mkdir()
+-        page(manual, out / "manual" / "index.html", conf, False)
++        page(manual, out / "manual" / "index.html", conf, False, emu_on)
+         if (app / "docs" / "img").is_dir():
+             shutil.copytree(app / "docs" / "img", out / "manual" / "img")
+-    shutil.copytree(emu, out / "emu")
++    if emu_on:                                    # (flutter: --no-emu, none)
++        shutil.copytree(emu, out / "emu")
+     shutil.copytree(SRC / "web" / "fonts", out / "fonts", dirs_exist_ok=True)      # the pages' fonts (../fonts/fonts.css): no page asks an outside host
+     if (app / "web" / "words").is_dir():
+         shutil.copytree(app / "web" / "words", out / "words")
+@@ -212,12 +217,14 @@
+         (out / p).parent.mkdir(parents=True, exist_ok=True)
+         (out / p).write_text(h, encoding="utf-8")
+     (out / ".nojekyll").write_text("")
+-    print(f"site: {out}: index.html, install/ ({product}), {'manual/, ' if manual.exists() else ''}emu/, words/, "
++    print(f"site: {out}: index.html, install/ ({product}), {'manual/, ' if manual.exists() else ''}{'emu/, ' if emu_on else ''}words/, "
+           f"{''.join(d + '/, ' for d in dict.fromkeys(p.split('/')[0] for p in tools if '/' in p))}firmware/{name} ({len(raw)} B)"
+           f"{f', firmware/{res_name}' if res_src.exists() else ''}")
+ 
+ 
+ if __name__ == "__main__":
+-    if len(sys.argv) != 5:
++    no_emu = "--no-emu" in sys.argv               # (flutter)
++    argv = [a for a in sys.argv[1:] if a != "--no-emu"]
++    if len(argv) != 4:
+         sys.exit(__doc__)
+-    main(*sys.argv[1:5])
++    main(*argv, emu_on=not no_emu)
+--- a/tools/manual_html.py
++++ b/tools/manual_html.py
+@@ -1,9 +1,11 @@
+ #!/usr/bin/env python3
+ # SPDX-License-Identifier: MPL-2.0
+ # Copyright (C) 2026 Charles Vestal (from fm1-ctl)
++# Changes for flutter (MPL-2.0, as the file), marked "(flutter)": --no-emu, a site with no emulator (its header has no
++# Emulator link); the title the firmware's name in any case (flutter's is FLUTTER), shown as written
+ """A firmware's Markdown (docs/MANUAL.md, site/landing.md) -> a page of its site. tools/make_site.py runs it.
+ 
+-  tools/manual_html.py IN.md OUT.html --name NAME [--repo URL] [--tagline TEXT] [--home] [--fragment]
++  tools/manual_html.py IN.md OUT.html --name NAME [--repo URL] [--tagline TEXT] [--home] [--fragment] [--no-emu]
+ 
+ --home: the site's front page (at the root; its title is the firmware's name), else the manual (in manual/).
+ 
+@@ -117,12 +119,14 @@
+ HOME = False                                          # --home: the front page, at the site's root
+ IMG_BASE = SRC / "docs"                               # the Markdown's directory: its images are relative to it
+ EMBED = False                                         # --fragment: images as data URIs
++EMU = True                                            # --no-emu: the site has no emulator (flutter)
+ 
+ 
+ def site_header():
+     """the site's header: home, then the pages; links relative to the page (the root, or manual/)"""
+     up = "" if HOME else "../"
+-    links = [(up + "emu/", "Emulator", False), (up + "install/", "Install", False), (up + "manual/", "Manual", not HOME)]
++    links = [(up + "emu/", "Emulator", False)] if EMU else []   # (flutter: none without one)
++    links += [(up + "install/", "Install", False), (up + "manual/", "Manual", not HOME)]
+     if REPO:
+         links.append((REPO, "Source", False))
+     current = ' aria-current="page"'
+@@ -194,9 +198,9 @@
+             continue
+         if ln.startswith("# "):                         # the title; the site's own a way home (the site's root)
+             t = ln[2:].strip()
+-            if t == NAME:                               # the site's header (home, the other pages), then the title
+-                out.append(site_header())
+-                out.append(f'<h1>{html.escape(NAME)}</h1>' if HOME else '<h1>Manual</h1>')
++            if t.lower() == NAME.lower():               # the site's header (home, the other pages), then the title
++                out.append(site_header())               # (flutter: in any case, as written)
++                out.append(f'<h1>{html.escape(t)}</h1>' if HOME else '<h1>Manual</h1>')
+             else:
+                 out.append(f'<a class="home" href="../">{NAME}</a>\n<h1>{inline(t)}</h1>')
+         elif ln.startswith("## "):
+@@ -263,7 +267,7 @@
+ 
+ def main():
+     import argparse
+-    global EMBED, NAME, REPO, TAGLINE, HOME, IMG_BASE
++    global EMBED, NAME, REPO, TAGLINE, HOME, IMG_BASE, EMU
+     ap = argparse.ArgumentParser()
+     ap.add_argument("src", type=Path)
+     ap.add_argument("dst", type=Path)
+@@ -272,8 +276,10 @@
+     ap.add_argument("--tagline", default="")
+     ap.add_argument("--home", action="store_true")
+     ap.add_argument("--fragment", action="store_true")
++    ap.add_argument("--no-emu", action="store_true")   # (flutter)
+     a = ap.parse_args()
+     NAME, REPO, TAGLINE, HOME, EMBED = a.name, a.repo, a.tagline, a.home, a.fragment
++    EMU = not a.no_emu
+     fragment = a.fragment
+     src, dst = a.src, a.dst
+     IMG_BASE = src.parent

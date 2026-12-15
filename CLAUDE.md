@@ -27,7 +27,8 @@ Design: docs/DESIGN.md. Sources and licences: docs/SOURCES.md. Prior art: docs/I
     on a FAT32 and an exFAT stick; `screens` makes the manual's screenshots), over stick images `stick_img.c` makes,
     `stick_check.c` checking the dubs after.
 - `app/docs/MANUAL.md` (the player's manual, its screenshots in `app/docs/img`) and `app/site/landing.md`: where
-  fm1-base's site tool looks for them.
+  fm1-base's site tool looks for them. `tools/make_site.sh X.Y` makes the site (release build, installer, manual)
+  in `app/build/site`, with no browser emulator yet.
 
 ## Rules
 
