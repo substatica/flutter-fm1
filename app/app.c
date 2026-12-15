@@ -22,7 +22,8 @@
  * (input()). GLO opens the settings page (draw_cfg), kept in the store. SHIFT held: PLAY plays every tape (none was
  * playing) or pauses them all, and PRESET and the dials move every tape's value the same (the tapes' keys stay their
  * own). SAVE opens the library page (draw_lib: the stick listed from its top, REC puts a WAV on the rack or takes it
- * off, REC held makes a dub); SHIFT + SAVE saves the debug log.
+ * off, REC held makes a dub). SHIFT + FX resets the selected tape's effects, SHIFT + SAVE empties every deck and
+ * resets every tape's effects, each asked first (ask).
  *
  * Part of the unity build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in
  * scope. */
@@ -878,7 +879,8 @@ static void rack_loops(void)                    /* every tape's */
         rack_loop(r);
 }
 
-#define FX_ASK_MS 3000u                         /* SHIFT + FX: the time to press it again (fx_ask) */
+#define ASK_MS 3000u                            /* SHIFT + FX or SAVE: the time to press it again (ask) */
+#define ASK_ALL TP_DECKS                        /* (SHIFT + SAVE's: every deck; SHIFT + FX's is the tape's deck) */
 static const uint8_t SET0[NS] = {80, 50, 0, 20, 0, 0, 15, 10, 10, 20, 0, 50, 0};   /* a tape's own, at first */
 
 static void defaults(void)                      /* (after tp_fx_init: the effects' own defaults are read) */
@@ -1180,8 +1182,9 @@ static struct {
     uint8_t picking, pick_deck;                 /* HOME's TAPE turning: the rack's tape shown (-1: EMPTY), on which
                                                  * deck */
     int16_t pick;
-    uint32_t fx_ask;                            /* SHIFT + FX asked to reset the tape's effects (plat_ms | 1; 0: not) */
-    uint8_t fx_ask_deck;
+    uint32_t ask;                               /* SHIFT + FX or SAVE asked first (plat_ms | 1; 0: not); for which deck
+                                                 * (ASK_ALL: SAVE's, every deck) */
+    uint8_t ask_what;
     uint32_t pick_at;                           /* plat_ms of its last detent (it changes as the knob rests) */
     uint8_t cued;                               /* the decks with a change waiting (bit k): redrawn as it comes */
     float hub[TP_DECKS][2];                     /* the hubs' angles, turns (the emptier spool turns faster) */
@@ -1562,8 +1565,8 @@ int app_expect(const char *what, int *got)      /* (app.h) */
     }
     if (!strcmp(what, "lock"))
         *got = st.lk;
-    else if (!strcmp(what, "fx_ask"))           /* (SHIFT + FX asking) */
-        *got = ui.fx_ask != 0u && plat_ms() - ui.fx_ask < FX_ASK_MS;
+    else if (!strcmp(what, "ask"))              /* (SHIFT + FX asking: the deck, from 1; SHIFT + SAVE: 5; 0: none) */
+        *got = ui.ask != 0u && plat_ms() - ui.ask < ASK_MS ? (int)ui.ask_what + 1 : 0;
     else if (!strcmp(what, "lk_speed"))
         *got = st.lk_speed;
     else if (!strcmp(what, "lk_play"))
@@ -2024,33 +2027,55 @@ static void pick_turn(int32_t e)
     ui.redraw = ui.redraw_set = 1;
 }
 
-/* SHIFT + FX: the selected tape's effects (its sends and its filter) as they are at first, once SHIFT + FX comes again
- * within FX_ASK_MS (any other button, or the time, and they stay). The effects' own settings, which the four tapes
- * share, stay */
-static void fx_ask(uint32_t k)
+/* SHIFT + FX: the selected tape's effects (its sends and its filter) as they are at first. SHIFT + SAVE: every deck
+ * emptied (faded out, if it plays) and every tape's effects as at first: a clean start. Each asked first on the top
+ * line, done once it comes again within ASK_MS (any other press, or the time, and nothing changes). The effects' own
+ * settings, which the four tapes share, stay */
+static void fx_reset(uint32_t k)
 {
     static const uint8_t FX_SET[] = {S_ECHO, S_VERB, S_CHORUS, S_FLANGE, S_FILTER};
-    char t[8], s[24];
-    uint32_t n, i;
-    tape_word(t, k);
-    if (!ui.fx_ask || ui.fx_ask_deck != k || plat_ms() - ui.fx_ask >= FX_ASK_MS) {
-        ui.fx_ask = plat_ms() | 1u;
-        ui.fx_ask_deck = (uint8_t)k;
-        n = cat(s, 0, sizeof s, "RESET ");
-        n = cat(s, n, sizeof s, t);
-        cat(s, n, sizeof s, " FX?");
-        app_say(s, "SHIFT+FX: YES");
-        ui.msg_until = plat_ms() + FX_ASK_MS;
-        return;
-    }
-    ui.fx_ask = 0;
-    knob_flush();
+    uint32_t i;
     for (i = 0; i < sizeof FX_SET; i++)
         st.set[k][FX_SET[i]] = SET0[FX_SET[i]];
+}
+
+static void ask(uint32_t what)
+{
+    char t[8], s[24];
+    uint32_t n, k;
+    if (what < TP_DECKS)
+        tape_word(t, what);
+    if (!ui.ask || ui.ask_what != what || plat_ms() - ui.ask >= ASK_MS) {
+        ui.ask = plat_ms() | 1u;
+        ui.ask_what = (uint8_t)what;
+        if (what < TP_DECKS) {
+            n = cat(s, 0, sizeof s, "RESET ");
+            n = cat(s, n, sizeof s, t);
+            cat(s, n, sizeof s, " FX?");
+            app_say(s, "SHIFT+FX: YES");
+        } else {
+            app_say("EMPTY ALL, RESET FX?", "SHIFT+SAVE: YES");
+        }
+        ui.msg_until = plat_ms() + ASK_MS;
+        return;
+    }
+    ui.ask = 0;
+    knob_flush();
+    if (what < TP_DECKS) {
+        fx_reset(what);
+        dbg_log("tape %u: its effects reset (SHIFT + FX)", what + 1u);
+        app_say(t, "FX RESET");
+    } else {
+        ui.picking = 0;                         /* (a TAPE turn under way: not changed to) */
+        for (k = 0; k < TP_DECKS; k++) {
+            fx_reset(k);
+            deck_empty(k);
+        }
+        dbg_log("every deck emptied, every tape's effects reset (SHIFT + SAVE)");
+        app_say("ALL EMPTY", "FX RESET");
+    }
     apply();
-    dbg_log("tape %u: its effects reset (SHIFT + FX)", k + 1u);
-    app_say(t, "FX RESET");
-    ui.redraw = ui.redraw_set = 1;
+    ui.redraw = ui.redraw_head = ui.redraw_set = 1;
 }
 
 static void page_say(void)                      /* the page, and which set of it (when it has more than one) */
@@ -2586,9 +2611,12 @@ static int input(void)                          /* 1: a control was touched (a p
     if (ui.lib_on && (pressed >> B_OCTDN & 1u)) /* OCT-: up a folder */
         lib_up();
     if ((pressed >> B_FX & 1u) && shift)        /* SHIFT + FX: the tape's effects reset, asked first */
-        fx_ask(st.sel);
-    else if (ui.fx_ask && (pressed || (kp & ~SHIFT_KEYS))) {   /* (any other press: not reset) */
-        ui.fx_ask = 0;
+        ask(st.sel);
+    else if ((pressed >> B_SAVE & 1u) && shift) /* SHIFT + SAVE: every deck emptied, every tape's effects reset,
+                                                 * asked first */
+        ask(ASK_ALL);
+    else if (ui.ask && (pressed || (kp & ~SHIFT_KEYS))) {   /* (any other press: nothing changes) */
+        ui.ask = 0;
         ui.msg_until = plat_ms();
     }
     for (k = 0; k < NPAGES; k++)                /* a page's button: its options under the tapes, for K1-K4 */
@@ -2636,10 +2664,7 @@ static int input(void)                          /* 1: a control was touched (a p
     } else if ((ui.btn >> B_SEQ & 1u) && !(btn >> B_SEQ & 1u) && !ui.seq_long) {
         lock_set(!st.lk);
     }
-    if ((pressed >> B_SAVE & 1u) && shift)      /* SHIFT + SAVE: the debug log saved to the flash */
-        app_say("LOG", dbg_save("SHIFT + SAVE") ? "NOT SAVED" : "SAVED");
-    else if (pressed >> B_SAVE & 1u)            /* SAVE: the library page, or back, at once (a hold that saved the log,
-                                                 * which a press waiting for the page made by mistake, is gone) */
+    if ((pressed >> B_SAVE & 1u) && !shift)     /* SAVE: the library page, or back, at once */
         lib_open(!ui.lib_on);
     ui.btn = btn;
     {                                           /* the page's button lit, the other pages' dim; PLAY green while the

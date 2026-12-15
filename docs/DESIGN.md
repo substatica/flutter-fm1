@@ -851,11 +851,12 @@ selected and the controls are its:
   time: before a dub's and the waveforms' reads, after the engine's; a page not there in time holds it, silent
   (counted: "frames held" in the log).
 - **SHIFT + FX** resets the selected tape's sends and FILTER to `SET0`'s, asked first on the top line (RESET TAPE n
-  FX? SHIFT+FX: YES): SHIFT + FX again within `FX_ASK_MS` (3 s) resets them; any other press, or the time, calls it
+  FX? SHIFT+FX: YES): SHIFT + FX again within `ASK_MS` (3 s) resets them; any other press, or the time, calls it
   off. The effects' own settings (echo, reverb, chorus, flanger), shared by the four tapes, stay. (2026-12-15)
-- **SHIFT + SAVE** saves the debug log to the flash instead (§8.2). (SAVE held a second did, until 2026-12-13: on the
-  device, a press held while the page was slow to show saved the log instead of opening it. SAVE now acts as it is
-  pressed.)
+- **SHIFT + SAVE** starts clean, asked the same way (EMPTY ALL, RESET FX? SHIFT+SAVE: YES): every deck emptied
+  (`deck_empty`: faded out if it plays) and every tape's sends and FILTER reset; the rack stays. (2026-12-15. Until
+  then it saved the debug log to the flash, which the console's `save` still does, §8.2; and before 2026-12-13 SAVE
+  held a second did, but a press held while the page was slow to show saved the log instead of opening it.)
 - **The boot screen:** FLUTTER in orange, its letters spaced out, over a cassette the size of a deck's (drawn by the
   same function), and BETA under it, small and grey (D7), through fm1-base's splash hook (`APP_SPLASH`) as the FM-1 starts, before the engine. Once the main
   loop runs, its hubs turn for 2.5 s (the motor gliding up to speed over 0.6 s), then the UI. Any control (a press, a
@@ -1028,8 +1029,8 @@ them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
 - **Read it over USB:** the firmware has a USB serial port beside USB MIDI (`usb_console`). `python
   tools/flutter_log.py` finds it, prints the whole ring, then follows it, and writes a copy to `local/logs/`. Commands
   (typed, or `--cmd`): help, stat, decks, log, saved, save, clear.
-- **Saved to the flash** (store object OBJ_LOG, which a power-off keeps): the newest 3.7 KB on SHIFT + SAVE or
-  when the console says `save`, and by itself at the first start after a crash. The console's `saved` prints it.
+- **Saved to the flash** (store object OBJ_LOG, which a power-off keeps): the newest 3.7 KB when the console says
+  `save` (SHIFT + SAVE did too, until 2026-12-15), and by itself at the first start after a crash. The console's `saved` prints it.
 - The platform's own records are on too: its crash history and debug stats (`crash_history`, `debug_stats`; read
   with fm1-base's `tools/fm1_remote.py crashes` and `stats`). flutter adds its dropouts, the streamer's gap, the
   worst load and whether decks play to the stats.

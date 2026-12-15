@@ -263,6 +263,10 @@ sets, and each page remembers its set.
 (RESET TAPE 2 FX?): press SHIFT + FX again within 3 seconds to reset them. Any other button, or the wait, leaves
 them as they are. The effects' own dials, which every deck shares, aren't reset.
 
+**SHIFT + SAVE** starts clean: every deck's tape comes off (fading out if it plays) and every deck's sends and
+FILTER are reset. It asks first (EMPTY ALL, RESET FX?): press SHIFT + SAVE again within 3 seconds. The tapes stay
+on the rack, ready for the TAPE dial.
+
 The flanger is deepest with its send at full. The echo is a tape echo, so turning its TIME bends the pitch of what's
 in it, as a real one does.
 
@@ -396,8 +400,9 @@ stick as a mono 16-bit one. Dubs are mono 16-bit, and a dub at 7.5 ips asks half
 help too. STICK + TEST shows how fast your stick is: four decks of mono 16-bit at 44.1 kHz need about 350 KB/s.
 
 **Reporting a problem.** flutter keeps a log of what happened. With the FM-1 on a computer (USB PORT on COMPUTER),
-run `python tools/flutter_log.py` from flutter's source to read it. Switching the FM-1 off loses the log, so press
-SHIFT + SAVE first, which saves its last part to the FM-1's flash; the log tool's `saved` command reads it back.
+run `python tools/flutter_log.py` from flutter's source to read it. Switching the FM-1 off loses the log, so read it
+first, or type `save` in the log tool, which saves its last part to the FM-1's flash; its `saved` command reads it
+back.
 
 **The FM-1 doesn't start after an install.** After two failed starts, it starts in SAFE MODE, with no sound but
 with USB working, so the install page can reach it. Install again, or put M-VAVE's firmware back from the same
