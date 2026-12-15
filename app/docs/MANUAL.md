@@ -71,7 +71,7 @@ see four empty decks, each saying NO TAPE.
 1. Plug the stick in through the powered cable.
 2. Press **GLO** for the settings. Turn **SELECT** down to USB PORT, and turn **K1** to STICK. Once the stick is
    found, the row says "SAVE opens the library". Press GLO again to go back to the decks.
-3. Press **SAVE** to open the library. Turn **SELECT** to a WAV and press **SEL** to put it on the rack. Do this
+3. Press **SAVE** to open the library. Turn **SELECT** to a WAV and press **REC** to put it on the rack. Do this
    for a few. The first four also go onto the four decks, one each. Press SAVE again to go back.
 4. Press **PLAY** to play the selected deck. Turn **SELECT** to the next deck, and press PLAY again.
 5. To put another tape from the rack on the selected deck, turn **K1** (TAPE, the first dial on HOME).
@@ -99,15 +99,15 @@ see four empty decks, each saying NO TAPE.
 its WAVs, by name. A WAV on the rack shows its place there on the right (RACK 3). Other sound files (MP3, AIFF, FLAC
 and so on) are listed dimmed, so you can see they're there, but they don't play.
 
-![The library at the top of the stick: DRUMS/, FIELD/, then BELLS, DRONE, PAD and PULSE on the rack as RACK 1 to 4, PAD chosen, and VINYL; at the foot SEL: ON/OFF  OCT+: DUB  RACK 6/64](img/screen-library.png "The library")
+![The library at the top of the stick: DRUMS/, FIELD/, then BELLS, DRONE, PAD and PULSE on the rack as RACK 1 to 4, PAD chosen, and VINYL; at the foot REC: ON/OFF  HOLD REC: DUB  RACK 6/64](img/screen-library.png "The library")
 
 | Control | What it does |
 | --- | --- |
 | SELECT | Picks a row. |
-| SEL | Opens a folder, or goes up on "..". On a WAV, puts it on the rack, or takes it off if it's on. If a deck is empty, the WAV goes onto it too (below). |
+| REC | Opens a folder, or goes up on "..". On a WAV, puts it on the rack, or takes it off if it's on. If a deck is empty, the WAV goes onto it too (below). It acts when you let go. |
+| REC, held | Held for half a second on a WAV, makes a dub of it (below). |
 | OCT− | Goes up a folder. |
 | PLAY | Plays the WAV, so you can hear it first (below). PLAY again stops. |
-| OCT+ | Makes a dub of the WAV (below). |
 | SAVE | Goes back to the decks. So do GLO and the page buttons. |
 
 PRESET, K1 (the selected deck's tape, as HOME's TAPE dial), SHIFT + PLAY and the keys keep working while the
@@ -150,7 +150,7 @@ then why (in red), then what to do about it. Turning SELECT clears the message.
 | NOT A WAV INSIDE | It's named `.wav`, but it isn't one, or its header is broken. Save it again as a WAV. |
 | NO SAMPLES IN IT | The file is empty after its header: it may have been cut short while it was copied. |
 | OVER 2 CHANNELS, UNDER 8 KHZ, OVER 192 KHZ | Save it as mono or stereo, at 8 kHz to 192 kHz. |
-| IN TOO MANY PIECES | The file is scattered across the stick. Make a dub of it (OCT+; the dub plays), or copy it off the stick and back. |
+| IN TOO MANY PIECES | The file is scattered across the stick. Make a dub of it (hold REC; the dub plays), or copy it off the stick and back. |
 | THE RACK IS FULL | 64 tapes are on it. Take one off first. |
 | NO ROOM FOR ITS MAP | The rack keeps a map of where each file lies on the stick, and those maps are full. Take a tape off. |
 | ITS PATH TOO LONG | Its folders go too deep. Move it up a folder or two. |
@@ -162,20 +162,20 @@ A dub is a copy of a WAV made on the stick, in flutter's own tape format: mono, 
 Dubs go in a folder called `TAPES` at the top of the stick, made with the first dub. Your WAV is only read, never
 changed.
 
-1. In the library, turn SELECT to a WAV and press **OCT+**. The last two rows ask for the speed.
+1. In the library, turn SELECT to a WAV and hold **REC** for half a second. The last two rows ask for the speed.
 2. Turn **SELECT** to choose it. The row shows the speed, the dub's sample rate and its size.
    - **15 IPS** keeps the WAV's own rate.
    - **7.5 IPS** halves it, so the dub is half the size and duller.
    - **3.75 IPS** quarters it.
-3. Press **SEL** to make it, or **OCT−** not to.
+3. Press **REC** to make it, or **OCT−** not to.
 
-![The library asking: DUB OF PAD, and < 7.5 IPS 22050 HZ 361 KB > with SELECT: SPEED  SEL: MAKE  OCT-: NO at the foot](img/screen-dub.png "Make dub asking for the speed")
+![The library asking: DUB OF PAD, and < 7.5 IPS 22050 HZ 361 KB > with SELECT: SPEED  REC: MAKE  OCT-: NO at the foot](img/screen-dub.png "Make dub asking for the speed")
 
-The dub is made while you play. Its WAV's row and the foot show how far it is. To stop it, press OCT+ twice; the
+The dub is made while you play. Its WAV's row and the foot show how far it is. To stop it, hold REC twice; the
 part made is deleted. When it's done, the top line says DUB MADE and its place on the rack, as the dub goes straight
 on the rack.
 
-![The library while a dub is made: PAD's row says DUB 31%, and the foot MAKING A DUB 31%  OCT+: STOP](img/screen-dub-making.png "A dub being made")
+![The library while a dub is made: PAD's row says DUB 31%, and the foot MAKING A DUB 13%  HOLD REC: STOP](img/screen-dub-making.png "A dub being made")
 
 A dub is named after its WAV and speed: "Pad.wav" at 7.5 ips makes "Pad 7.5 ips.wav", and " 2" is added if that
 name is taken. It keeps the WAV's loop points (from the WAV's `smpl` chunk, or the start and end you set in EDIT if

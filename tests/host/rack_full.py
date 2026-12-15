@@ -14,7 +14,7 @@ def go(row):
         w("wait 60")
     cur[0] = row
 def sel(wait=120):
-    w("tap SEL"); w("wait", wait)
+    w("tap REC"); w("wait", wait)
 def listed(rows):                    # a folder listed: the cursor at its top
     w("wait 400"); w("expect lib_state 2"); w("expect lib_rows", rows); cur[0] = 0
 

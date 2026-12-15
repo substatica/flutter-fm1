@@ -383,7 +383,7 @@ static const char *sk_probe(const char *at, const char *f, uint32_t *m, uint32_t
     }
     if (fr == FR_NOT_ENOUGH_CORE) {
         dbg_log("library: %s: in %u pieces on the stick, its map %u words: %u here", f, (m[0] - 2u) / 2u, m[0], room);
-        return sk_no(SK_PIECES, "OCT+ MAKES A DUB THAT PLAYS");
+        return sk_no(SK_PIECES, "HOLD REC FOR A DUB THAT PLAYS");
     }
     if (w->len > SK_LEN_MAX) {
         dbg_log("library: %s: only its first %u minutes taken", f, SK_LEN_MAX / w->rate / 60u);
@@ -398,13 +398,13 @@ static const char *sk_add(const char *at, const char *f)
     uint32_t r = sk.n, room = SK_POOL - sk.pool_n, *m = sk.pool + sk.pool_n, k;
     const char *why;
     if (r >= RACK_MAX)
-        return sk_no("THE RACK IS FULL", "SEL ON A TAPE ON IT TAKES IT OFF");
+        return sk_no("THE RACK IS FULL", "REC ON A TAPE ON IT TAKES IT OFF");
     if ((why = sk_probe(at, f, m, room < SK_MAP ? room : SK_MAP, &sk.w[r])) != 0) {
         if (why != SK_PIECES)
             return why;
         if (m[0] <= SK_MAP)                     /* (for the room left in the pool, not for the rack) */
             return sk_no("NO ROOM FOR ITS MAP", "TAKE A TAPE OFF THE RACK");
-        dbg_log("library: %s: a tape on the rack is in %u pieces at most (a dub of it, OCT+, is in one)", f,
+        dbg_log("library: %s: a tape on the rack is in %u pieces at most (a dub of it, REC held, is in one)", f,
                 (SK_MAP - 2u) / 2u);
         return why;
     }

@@ -21,8 +21,8 @@
  * setting: PLAY, MUTE, DRAG, PUSH, REVERSE, THROW or DAMAGE; PLAY, DRAG and MUTE at first) and two keys selecting it
  * (input()). GLO opens the settings page (draw_cfg), kept in the store. SHIFT held: PLAY plays every tape (none was
  * playing) or pauses them all, and PRESET and the dials move every tape's value the same (the tapes' keys stay their
- * own). SAVE opens the library page (draw_lib: the stick listed from its top, SEL puts a WAV on the rack or takes it
- * off, OCT+ makes a dub); SHIFT + SAVE saves the debug log.
+ * own). SAVE opens the library page (draw_lib: the stick listed from its top, REC puts a WAV on the rack or takes it
+ * off, REC held makes a dub); SHIFT + SAVE saves the debug log.
  *
  * Part of the unity build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in
  * scope. */
@@ -1142,7 +1142,9 @@ static struct {
     uint8_t pop;                                /* a refusal shown over the page's last rows, till a control is used */
     char pop_a[48];                             /* its first line: what was not done, and to which file */
     const char *pop_why, *pop_hint;             /* why, and what to do (static strings) */
-    uint32_t dub_stop_t;                        /* OCT+ pressed while a dub is made (again within 2 s: stopped) */
+    uint32_t dub_stop_t;                        /* REC held while a dub is made (again within 3 s: stopped) */
+    uint32_t rec_at;                            /* the library page's REC went down (held HOLD_MS: a dub, once) */
+    uint8_t rec_long;
     uint8_t shift;                              /* a SHIFT key held: PLAY, PRESET and the dials act on every tape */
     uint8_t knob_all;                           /* a dial turned with SHIFT: the log shows every tape's */
     uint8_t picking, pick, pick_deck;           /* HOME's TAPE turning: the rack's tape shown, on which deck */
@@ -2058,14 +2060,18 @@ static void cfg_turn(int32_t e)                 /* the row's setting, a detent a
     ui.cfg_dirty = ui.redraw_cfg = 1;
 }
 
+#define HOLD_MS 500u                            /* REC held this long on the library page: a dub (once a hold) */
+
 /* the library page (SAVE), in place of the tapes: the folder listed, a row an entry (".." first, but at the stick's
  * top; then its folders, then its WAVs and its other sound files (dim, their extension shown: they do not play), each
  * by name; a WAV on the rack marked with its place). It opens on the stick's top, and then where it was left. A WAV is
  * read only when it is chosen: one refused (or a sound file not a WAV) says why and what to do over the last three
- * rows, till a control is used (lib_pop). SELECT picks a row; SEL goes into a folder, or puts a WAV on the rack, or
- * takes it off; OCT- goes up a folder; OCT+ makes a dub of a WAV (dub.c: it asks the speed first, SELECT; SEL makes
- * it, OCT- does not; while one is made, OCT+ twice stops it); PLAY plays it (preview.c). SAVE again, GLO or a page's
- * button closes it. PRESET, K1 (the selected deck's tape, as HOME's TAPE), SHIFT + PLAY and the keys work on as ever */
+ * rows, till a control is used (lib_pop). SELECT picks a row; REC (let go within HOLD_MS) goes into a folder, or puts
+ * a WAV on the rack, or takes it off; OCT- goes up a folder; REC held makes a dub of a WAV (dub.c: it asks the speed
+ * first, SELECT; REC makes it, OCT- or REC held again does not; while one is made, REC held twice stops it); PLAY
+ * plays it (preview.c). OCT+ and SEL do nothing there (SEL, a dub until 2026-12-15, read as "select"). SAVE again,
+ * GLO or a page's button closes it. PRESET, K1 (the selected deck's tape, as HOME's TAPE), SHIFT + PLAY and the keys
+ * work on as ever */
 static void lib_open(int on)
 {
     if (!on == !ui.lib_on)
@@ -2163,8 +2169,8 @@ static void lib_play(void)
     ui.redraw_lib = 1;
 }
 
-static void lib_choose(void)                    /* SEL: into the folder, or the WAV onto the rack or off it; asking a dub's
-                                                 * speed, the dub made */
+static void lib_choose(void)                    /* REC: into the folder, or the WAV onto the rack or off it; asking a
+                                                 * dub's speed, the dub made */
 {
     uint32_t up = lib_up_row(), i, n = 0;
     const char *f;
@@ -2210,18 +2216,18 @@ static void lib_choose(void)                    /* SEL: into the folder, or the 
     lib_list(a);
 }
 
-static void lib_dub(void)                       /* OCT+: a dub of the WAV the cursor is on (its speed asked first); asking,
-                                                 * no dub; a dub being made, stopped (pressed twice) */
+static void lib_dub(void)                       /* REC held: a dub of the WAV the cursor is on (its speed asked
+                                                 * first); asking, no dub; a dub being made, stopped (held twice) */
 {
     uint32_t up = lib_up_row(), i;
     lib_pop_off();
     if (dub_making()) {
-        if (ui.dub_stop_t && plat_ms() - ui.dub_stop_t < 2000u) {
+        if (ui.dub_stop_t && plat_ms() - ui.dub_stop_t < 3000u) {
             ui.dub_stop_t = 0;
             dub_fail(DUB_STOPPED);
         } else {
             ui.dub_stop_t = plat_ms() | 1u;
-            app_say("OCT+ AGAIN", "STOPS THE DUB");
+            app_say("HOLD REC AGAIN", "TO STOP THE DUB");
         }
         return;
     }
@@ -2341,12 +2347,19 @@ static int input(void)                          /* 1: a control was touched (a p
     }
     if (pressed >> B_GLO & 1u)                  /* GLO: the settings page, or back */
         settings_open(!ui.cfg_on);
-    if (ui.lib_on && (pressed >> B_SEL & 1u))   /* the library page: SEL chooses, OCT- goes up a folder, OCT+ a dub */
+    if (pressed >> B_REC & 1u) {                /* the library page: REC let go within HOLD_MS chooses, held makes a
+                                                 * dub (a press begun off the page does nothing) */
+        ui.rec_at = plat_ms();
+        ui.rec_long = (uint8_t)!ui.lib_on;
+    } else if ((btn >> B_REC & 1u) && !ui.rec_long && plat_ms() - ui.rec_at >= HOLD_MS) {
+        ui.rec_long = 1;
+        if (ui.lib_on)
+            lib_dub();
+    } else if ((ui.btn >> B_REC & 1u) && !(btn >> B_REC & 1u) && !ui.rec_long && ui.lib_on) {
         lib_choose();
-    if (ui.lib_on && (pressed >> B_OCTDN & 1u))
+    }
+    if (ui.lib_on && (pressed >> B_OCTDN & 1u)) /* OCT-: up a folder */
         lib_up();
-    if (ui.lib_on && (pressed >> B_OCTUP & 1u))
-        lib_dub();
     for (k = 0; k < NPAGES; k++)                /* a page's button: its options under the tapes, for K1-K4 */
         if (pressed >> PAGE_BTN[k] & 1u) {
             settings_open(0);                   /* (the settings and library pages close on any page's button) */
@@ -2396,8 +2409,8 @@ static int input(void)                          /* 1: a control was touched (a p
                  mid = shift ? 0u : sk, off = plat_ms() / 250u & 1u ? 0u : ~0u;
         for (k = 0; k < NPAGES; k++)
             use |= 1u << PAGE_BTN[k];
-        if (ui.lib_on)                          /* (the library page's own: SEL, OCT-, OCT+) */
-            use |= 1u << B_SEL | 1u << B_OCTDN | 1u << B_OCTUP;
+        if (ui.lib_on)                          /* (the library page's own: REC, OCT-) */
+            use |= 1u << B_REC | 1u << B_OCTDN;
         lit = (btn & use) | 1u << (ui.cfg_on ? B_GLO : ui.lib_on ? B_SAVE : PAGE_BTN[st.page]);
         if (ui.lib_on && !shift ? pv.on != 0u : shift ? playing() != 0u : st.play[st.sel] && eng.deck[st.sel].loaded)
             lit |= LED_PLAY_GREEN;              /* (the library page: while its preview is on) */
@@ -2935,7 +2948,7 @@ static void draw_lib(void)
         int failed = sl.state == SL_FAILED, top = !sl.at[0];
         say = tapes ? "NO TAPES YET" : top ? failed ? "THE STICK NOT READ" : "NO WAVS ON THE STICK" :
               failed ? "FOLDER NOT OPENED" : "NO WAVS HERE";
-        hint = tapes ? "OCT+ ON A WAV MAKES A DUB" : top ? failed ? "PULL IT OUT AND PUT IT BACK" :
+        hint = tapes ? "HOLD REC ON A WAV FOR A DUB" : top ? failed ? "PULL IT OUT AND PUT IT BACK" :
                "PUT YOUR WAVS ON IT ON A COMPUTER" : "OCT-: UP";
     } else if (sl.state != SL_DONE) {
         say = "READING";
@@ -3043,14 +3056,14 @@ static void draw_lib(void)
         char f[52];
         uint32_t k;
         if (ask)
-            cat(f, 0, sizeof f, "SELECT: SPEED  SEL: MAKE  OCT-: NO");
+            cat(f, 0, sizeof f, "SELECT: SPEED  REC: MAKE  OCT-: NO");
         else if (dub_making()) {
             k = cat(f, 0, sizeof f, "MAKING A DUB ");
             k = cat_u(f, k, sizeof f, dub.shown);   /* (the row's figure too: dub_tick's, so the two agree) */
-            cat(f, k, sizeof f, "%   OCT+: STOP");
+            cat(f, k, sizeof f, "%   HOLD REC: STOP");
         } else {
-            k = cat(f, 0, sizeof f, pv.on ? "PLAY: STOP  SEL: ON/OFF  OCT+: DUB  RACK " :
-                    "PLAY: HEAR  SEL: ON/OFF  OCT+: DUB  RACK ");
+            k = cat(f, 0, sizeof f, pv.on ? "PLAY: STOP  REC: ON/OFF  HOLD REC: DUB  RACK " :
+                    "PLAY: HEAR  REC: ON/OFF  HOLD REC: DUB  RACK ");
             k = cat_u(f, k, sizeof f, rack_n);
             k = cat(f, k, sizeof f, "/");
             cat_u(f, k, sizeof f, RACK_MAX);

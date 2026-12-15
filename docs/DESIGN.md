@@ -117,7 +117,7 @@ map, then closed, and goes on the rack after the tapes there (64 at most,
 one after another in a 4 KiB pool (`sk.pool`: a master in one piece takes 4 words), in the rack's order, closing up
 when one comes off. A file that is not 16/24-bit PCM, mono or stereo, or is in more than 15 pieces on the stick, is
 refused, the page saying why and what to do (§6, its popup: MP3 INSIDE THE WAV / CONVERT IT TO A PCM WAV; its format
-tag, bits, channels and rate in the log) (a dub of one in more pieces plays: OCT+). Chosen again, a WAV comes
+tag, bits, channels and rate in the log) (a dub of one in more pieces plays: REC held). Chosen again, a WAV comes
 off the rack, unless a deck plays it (a paused deck holding it is emptied). A WAV put on the rack (or a dub made)
 also goes onto the first empty deck, paused, if there is one, so the first four chosen fill the four decks (asked
 for, 2026-12-13); the top line says where (RACK 5, TAPE 2). The decks holding tapes are left as they are: HOME's
@@ -132,11 +132,11 @@ its id: a master put on the rack takes the next id not on it, counting round 4,0
 off, or of another stick's, is never taken for a later one's (a master's first 2^28 samples, ~1.7 hours, have a
 place: past that it is cut).
 
-**Make dub as built (M2, `app/dub.c`).** OCT+ on a WAV in the library asks for a dub of it: the WAV is opened for its
+**Make dub as built (M2, `app/dub.c`).** REC held on a WAV in the library asks for a dub of it: the WAV is opened for its
 header and where it lies (a map of up to 511 pieces: so a file in too many pieces for the rack can be dubbed, and its
 dub plays), and the page asks its speed, SELECT choosing: 15 ips (the master's rate), 7½ ips (half) or 3¾ ips (a
 quarter), each with its rate and its file's size (a speed whose rate would fall under 8 kHz is not offered; the last
-speed chosen is offered first). SEL makes it, OCT− does not. Then:
+speed chosen is offered first). REC makes it, OCT− (or REC held again) does not. Then:
 
 - **Its file, at once (FatFs):** `/TAPES` made if it is not there; `/TAPES/DUB.TMP` made (over any left from before),
   its whole size found in one piece (`f_expand`), and where it lies read from its fast-seek map, as a master's is (one
@@ -154,7 +154,7 @@ speed chosen is offered first). SEL makes it, OCT− does not. Then:
   data chunk's head) written after the samples and their tail, then the file renamed (FatFs): the master's label
   (as the rack labels it), " 7.5 ips" or " 3.75 ips" after it, " 2" and on if that is taken, ".wav". So a dub cut
   short (the stick pulled out, the power gone) is only `DUB.TMP`, never a WAV, and the next dub makes it over; a dub
-  stopped (OCT+ twice) or failed is deleted. Its loop is its master's on the rack, if one is set there, else its WAV's
+  stopped (REC held twice) or failed is deleted. Its loop is its master's on the rack, if one is set there, else its WAV's
   own.
 - **Then on the rack,** after the tapes there (if there is room; it says so if not), and `/TAPES` listed again if it
   is the folder shown, the cursor on the dub.
@@ -788,21 +788,23 @@ selected and the controls are its:
   glance), a scroll bar beside them. It opens on the stick's top. The first row is "..", up (the top has none); then
   the folder's folders (their names and "/", grey), then its WAVs (their names, no ".wav") and other sound files
   (dim, their ".mp3" kept), each by name. A WAV on the rack shows its place there on the right (RACK 5), in the
-  accent. SELECT picks a row (the chosen one in the accent, a bar beside it); **SEL** goes into a folder (or up, on
-  ".."), puts a WAV on the rack after the tapes on it (and onto the first empty deck, paused), or takes one on it
-  off (refused while a deck plays it: TAPE 2 PLAYS IT / PAUSE IT FIRST); **OCT−** goes up a folder, the cursor on the
-  one come out of. **OCT+** makes a dub of the WAV (§3, Make dub): the last two rows ask, its master's label over
-  the speed (15 IPS 44100 HZ 5.3 MB, with < and > where SELECT can turn), SELECT choosing, SEL making it, OCT− (or OCT+) not. While it is made its master's row says how far (DUB
-  42%), the foot too, OCT+ twice stops it, and the rest of the page works on; once made it goes on the rack (DUB MADE:
-  RACK 6). The foot says how to use the page, and how many tapes the rack has (SEL: ON/OFF  OCT+: DUB  RACK 5/64).
+  accent. SELECT picks a row (the chosen one in the accent, a bar beside it); **REC** (let go within 500 ms: it acts
+  as it is let go) goes into a folder (or up, on ".."), puts a WAV on the rack after the tapes on it (and onto the
+  first empty deck, paused), or takes one on it off (refused while a deck plays it: TAPE 2 PLAYS IT / PAUSE IT
+  FIRST); **OCT−** goes up a folder, the cursor on the one come out of. **REC held** 500 ms makes a dub of the WAV
+  (§3, Make dub): the last two rows ask, its master's label over the speed (15 IPS 44100 HZ 5.3 MB, with < and >
+  where SELECT can turn), SELECT choosing, REC making it, OCT− (or REC held again) not. While it is made its
+  master's row says how far (DUB 42%), the foot too, REC held twice (within 3 s) stops it, and the rest of the page
+  works on; once made it goes on the rack (DUB MADE: RACK 6). The foot says how to use the page, and how many tapes
+  the rack has (REC: ON/OFF  HOLD REC: DUB  RACK 5/64). OCT+ and SEL do nothing on the page.
   A refusal (a file not added or not taken off, no dub, a folder not opened) takes the last three rows until the
   next turn or press on the page: what and to which file (NOT ADDED: VINYL), why in red with a red bar (MP3 INSIDE
   THE WAV, 32-BIT FLOAT, IN TOO MANY PIECES, THE RACK IS FULL...), and what to do (CONVERT IT TO A PCM WAV), the
   chosen row scrolled above it; the log has it, and the screen reader says it. Checked as it is chosen: the listing
   reads names only, so a folder of hundreds lists as fast as one of ten.
   With no stick, or none mounted yet, the page says so (NO STICK, GLO: USB PORT TO STICK); a folder with nothing to
-  list says that, its ".." still there (NO WAVS ON THE STICK: PUT YOUR WAVS ON IT ON A COMPUTER; NO TAPES YET: OCT+
-  ON A WAV MAKES A DUB). SAVE again, GLO
+  list says that, its ".." still there (NO WAVS ON THE STICK: PUT YOUR WAVS ON IT ON A COMPUTER; NO TAPES YET: HOLD
+  REC ON A WAV FOR A DUB). SAVE again, GLO
   or a page's button closes it (and a dub being asked for with it, and a preview; one being made goes on); PRESET,
   K1 (the selected deck's tape, as HOME's TAPE), SHIFT + PLAY and the keys work on meanwhile (K2–K4 and ALGO do
   nothing there). SAVE and the page's
@@ -1070,6 +1072,12 @@ them; `tests/host/png_pack.py` deflates them (~100 KB for the fifteen).
     onto an MP3-inside WAV (stopped; at rest, NOT PLAYED) and back (played again); a master played while a dub of it
     was made (none late, the dub checked after as before); the rack suite's PLAY on the page (a deck paused) moved
     off it.
+  - **The library on REC (2026-12-15):** asked for on the device, in two steps. First OCT+ took choosing from SEL,
+    so OCT+ and OCT− were forward and back, and SEL made a dub. Then SEL on the library page proved confusing (it
+    reads as "select"), so choosing went to a tap of REC and Make dub to REC held 500 ms,
+    OCT− staying up a folder; OCT+ and SEL do nothing there. While a dub's speed is asked, REC makes it; while one
+    is made, REC held twice (within 3 s) stops it. The suites' presses changed to match, and the library suite
+    checks that OCT+ and SEL do nothing (94 checks).
   - **exFAT (2026-12-13):** sticks over 32 GB come formatted exFAT, and asking a player to format one FAT32 first
     loses them at the start. FatFs's exFAT is on (§3, File systems; `0002-exfat.patch`), the drive's log names the
     file system and its cluster size, and a WAV over 4 GiB is refused. In the simulator every suite runs on exFAT

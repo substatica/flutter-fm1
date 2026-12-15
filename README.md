@@ -37,16 +37,17 @@ screen shows the four tapes as cassettes, empty (NO TAPE): the tapes come from a
 1. Put your WAV files (16 or 24-bit PCM, mono or stereo) on the stick, at its top or in folders. MP3 files, and MP3
    inside a WAV, don't play: they're listed, and choosing one says why and what to do.
 2. Plug the stick in (see Hardware), press **GLO**, turn SELECT to USB PORT and turn K1 to STICK.
-3. Press **SAVE** for the library: SELECT picks a row, **SEL** opens a folder or puts a WAV on the rack (its place
-   shows on the right; SEL again takes it off) and onto the first empty deck, so the first four fill the decks.
-   **OCT−** goes back up. **PLAY** plays the WAV, to hear it first (and then each one the cursor stops on, till PLAY
-   again). A file it can't play gets a message in the last rows: why,
+3. Press **SAVE** for the library: SELECT picks a row, **REC** opens a folder or puts a WAV on the rack (its
+   place shows on the right; REC again takes it off) and onto the first empty deck, so the first four fill the
+   decks. **OCT−** goes back up. **PLAY** plays the WAV, to hear it first (and then each one the cursor stops on,
+   till PLAY again). A file it can't play gets a message in the last rows: why,
    and what to do. SAVE again goes back to the tapes.
-   - **OCT+** makes a dub of a WAV: a mono copy in the FM-1's own format, put in `TAPES` (at the stick's top), at
-     15 ips (its own rate), 7½ ips (half: half the size, duller) or 3¾ ips (a quarter). SELECT picks the speed, SEL
-     makes it, OCT− doesn't. It's made while you play (the row and the foot show how far; OCT+ twice stops it), then
-     goes on the rack. A dub is named after its WAV ("Rain 7.5 ips.wav"). A file the rack refuses as being in too many
-     pieces on the stick plays once dubbed.
+   - **REC held** (half a second) makes a dub of a WAV: a mono copy in the FM-1's own format, put in `TAPES` (at the
+     stick's top), at 15 ips (its own rate), 7½ ips (half: half the size, duller) or 3¾ ips (a quarter). SELECT
+     picks the speed, REC makes it, OCT− doesn't. It's made while you play (the row and the foot show how far; REC
+     held twice stops it), then goes on the rack. A dub is named after its WAV ("Rain 7.5 ips.wav"). A file the
+     rack refuses as being in too many pieces on the stick plays once dubbed.
+   - OCT+ and SEL do nothing in the library.
 4. **PLAY** plays the selected deck. **K1** (TAPE, HOME's first dial) puts another tape from the rack on it.
 
 One tape is selected (orange), and the controls are its:

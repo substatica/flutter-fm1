@@ -28,24 +28,24 @@ expect lib_on 1
 expect lib_rows 7
 turn SELECT 2
 wait 60
-tap SEL
+tap REC
 wait 150
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 expect rack 4
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 expect lib_pop 1
 expect rack 4
@@ -54,16 +54,16 @@ shot screen-refused.png
 turn SELECT -6
 wait 60
 expect lib_pop 0
-tap SEL
+tap REC
 wait 400
 expect lib_rows 3
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 expect rack 6
 tap OCT-
@@ -79,14 +79,16 @@ shot screen-preview.png
 tap PLAY
 wait 100
 expect pv_on 0
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_state 1
 turn SELECT 1
 wait 100
 expect dub_sh 1
 shot screen-dub.png
-tap SEL
+tap REC
 wait 20
 expect dub_state 2
 shot screen-dub-making.png
@@ -184,7 +186,7 @@ turn SELECT -10
 wait 60
 turn SELECT 2
 wait 60
-tap SEL
+tap REC
 wait 400
 expect lib_rows 2
 turn SELECT 1

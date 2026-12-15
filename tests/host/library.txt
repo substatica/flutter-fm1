@@ -1,13 +1,14 @@
 # (tests/run_host_tests.sh: STICKIMG is stick_img's masters stick)
-# M2, the library page: a stick with three masters in LOOPS (two refused) and a folder. The USB PORT row to STICK: the
-# rack the stick's, empty; SAVE's page lists the stick's top (LOOPS/, Float, MP3 inside, Root take, Song.mp3): each
-# refused with a popup (32-bit float; MP3 inside; an MP3, for the rack and for a dub), the popup gone on a turn, Root
-# take on the rack (and deck 1, empty) and off (deck 1 emptied), then played (PLAY: the preview, round its loop, every
-# page a ramp), the cursor moved onto MP3 inside (stopped; at rest, NOT PLAYED) and back (played again), PLAY again
-# (off); then LOOPS (Old takes/, Bass, Drone C, Loop One, Many pieces, Rain on Glass - field): the three masters put on
-# the rack and so on decks 1 to 3 (empty), the two refused; deck 1 (Rain) played from the stick (every page as the file
-# has it), then onto Drone C; EDIT's zoom read off the stick; STICK + TEST (the rack emptied while it runs, the stick's
-# again after, empty), the test stopped half way by STICK; pulled out.
+# M2, the library page (REC chooses, held makes a dub; OCT- up; OCT+ and SEL nothing): a stick with three masters in
+# LOOPS (two refused) and a folder. The USB PORT row to STICK: the rack the stick's, empty; SAVE's page lists the
+# stick's top (LOOPS/, Float, MP3 inside, Root take, Song.mp3): each refused with a popup (32-bit float; MP3 inside; an
+# MP3, for the rack and for a dub), the popup gone on a turn, Root take on the rack (and deck 1, empty) and off (deck 1
+# emptied), then played (PLAY: the preview, round its loop, every page a ramp), the cursor moved onto MP3 inside
+# (stopped; at rest, NOT PLAYED) and back (played again), PLAY again (off); then LOOPS (Old takes/, Bass, Drone C, Loop
+# One, Many pieces, Rain on Glass - field): the three masters put on the rack and so on decks 1 to 3 (empty), the two
+# refused; deck 1 (Rain) played from the stick (every page as the file has it), then onto Drone C; EDIT's zoom read off
+# the stick; STICK + TEST (the rack emptied while it runs, the stick's again after, empty), the test stopped half way by
+# STICK; pulled out.
 wait 2700
 expect rack 0
 tap GLO
@@ -31,7 +32,7 @@ expect lib_cur 0
 expect lib_pop 0
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 expect lib_pop 1
 expect rack 0
@@ -39,18 +40,20 @@ shot k0a-float.png
 turn SELECT 1
 wait 60
 expect lib_pop 0
-tap SEL
+tap REC
 wait 150
 expect lib_pop 1
 expect rack 0
 shot k0b-mp3.png
 turn SELECT 2
 wait 60
-tap SEL
+tap REC
 wait 150
 expect lib_pop 1
 expect rack 0
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect lib_pop 1
 expect dub_state 0
@@ -58,14 +61,20 @@ shot k0c-song.png
 turn SELECT -1
 wait 60
 expect lib_pop 0
+tap OCT+
+wait 150
 tap SEL
+wait 150
+expect rack 0
+expect dub_state 0
+tap REC
 wait 150
 expect rack 1
 expect rack_ok 1
 expect deck1_loaded 1
 expect deck1_tape 1
 expect deck2_loaded 0
-tap SEL
+tap REC
 wait 150
 expect rack 0
 expect deck1_loaded 0
@@ -102,33 +111,33 @@ expect sk_ramp_bad 0
 turn SELECT -3
 wait 60
 expect lib_cur 0
-tap SEL
+tap REC
 wait 400
 expect lib_rows 7
 expect lib_cur 0
 turn SELECT 6
 wait 60
-tap SEL
+tap REC
 wait 150
 expect rack 1
 turn SELECT -2
 wait 60
-tap SEL
+tap REC
 wait 150
 expect rack 1
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 expect rack 1
 shot k1-refused.png
 turn SELECT -3
 wait 60
-tap SEL
+tap REC
 wait 150
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 150
 expect rack 3
 expect rack_ok 1
@@ -139,11 +148,11 @@ expect deck4_loaded 0
 shot k2-three.png
 turn SELECT -2
 wait 60
-tap SEL
+tap REC
 wait 400
 expect lib_rows 1
 shot k3-folder.png
-tap SEL
+tap REC
 wait 400
 expect lib_rows 7
 expect lib_cur 1

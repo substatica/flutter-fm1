@@ -1,6 +1,6 @@
 # (tests/run_host_tests.sh: STICKIMG is stick_img's dub stick, checked after by stick_check)
 # Make dub (M2): a stick with five masters in LOOPS (two more refused for the rack); the port to STICK. SAVE's page
-# opens on the stick's top (LOOPS/, Float, MP3 inside, Root take, Song.mp3), SEL into LOOPS (.., Old takes/, Bass,
+# opens on the stick's top (LOOPS/, Float, MP3 inside, Root take, Song.mp3), REC into LOOPS (.., Old takes/, Bass,
 # Drone C, Long take, Loop One, Low rate, Many pieces, Rain): Rain at 7.5 ips, played (PLAY) while it is made (its loop
 # with it), onto the rack; Drone C at 3.75 ips while deck 1 plays the first dub; Many pieces (too many for the rack) at
 # 15 ips; Low rate (22.05 kHz: 7.5 ips at most); Rain at 7.5 again (" 2"); Long take stopped half way (deleted); the
@@ -25,14 +25,16 @@ tap SAVE
 wait 300
 expect lib_on 1
 expect lib_cur 0
-tap SEL
+tap REC
 wait 400
 expect lib_rows 9
 expect lib_cur 0
 shot d0-loops.png
 turn SELECT 8
 wait 60
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_state 1
 expect dub_sh 0
@@ -47,7 +49,7 @@ turn SELECT -1
 wait 60
 expect dub_sh 1
 shot d2-ask75.png
-tap SEL
+tap REC
 wait 20
 expect dub_state 2
 shot d3-making.png
@@ -69,14 +71,16 @@ expect sk_errors 0
 shot d4-made.png
 turn SELECT -5
 wait 60
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_state 1
 expect dub_sh 1
 turn SELECT 1
 wait 60
 expect dub_sh 2
-tap SEL
+tap REC
 wait 50
 expect dub_state 2
 tap SAVE
@@ -95,56 +99,68 @@ tap SAVE
 wait 300
 turn SELECT 4
 wait 60
-tap SEL
+tap REC
 wait 200
 expect rack 2
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_state 1
 turn SELECT -5
 wait 60
 expect dub_sh 0
-tap SEL
+tap REC
 wait 1000
 expect dub_made 3
 expect rack 3
 turn SELECT -1
 wait 60
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 turn SELECT 5
 wait 60
 expect dub_sh 1
-tap SEL
+tap REC
 wait 1000
 expect dub_made 4
 expect rack 4
 turn SELECT 2
 wait 60
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_sh 1
-tap SEL
+tap REC
 wait 1500
 expect dub_made 5
 expect rack 5
 turn SELECT -4
 wait 60
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 turn SELECT -5
 wait 60
 expect dub_sh 0
-tap SEL
+tap REC
 wait 300
 expect dub_state 2
 expect dub_pct >0
 expect dub_pct <60
 shot d6-long.png
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_state 2
-tap OCT+
+press REC
+wait 600
+release REC
 wait 200
 expect dub_state 0
 expect dub_failed 1
@@ -155,21 +171,23 @@ wait 200
 expect lib_rows 6
 expect lib_cur 0
 shot d7-top.png
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_state 0
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 400
 expect lib_rows 6
 shot d8-tapes.png
 turn SELECT 1
 wait 60
-tap SEL
+tap REC
 wait 200
 expect rack 4
-tap SEL
+tap REC
 wait 200
 expect rack 5
 tap OCT-
@@ -177,14 +195,16 @@ wait 200
 expect lib_cur 1
 turn SELECT -1
 wait 60
-tap SEL
+tap REC
 wait 400
 expect lib_rows 9
 turn SELECT 4
 wait 60
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
-tap SEL
+tap REC
 wait 300
 expect dub_state 2
 usbh unplug
@@ -200,16 +220,18 @@ expect rack_stick 1
 expect lib_state 2
 expect lib_rows 6
 expect lib_cur 0
-tap SEL
+tap REC
 wait 400
 expect lib_rows 9
 turn SELECT 2
 wait 60
-tap OCT+
+press REC
+wait 600
+release REC
 wait 100
 expect dub_state 1
 expect dub_sh 0
-tap SEL
+tap REC
 wait 1500
 expect dub_made 6
 expect dub_failed 2

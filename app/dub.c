@@ -3,8 +3,8 @@
 /* Make dub (docs/DESIGN.md §3 and D3; M2): a WAV of the library copied onto a tape in /TAPES, in the FM-1's own format
  * (wav.h: mono 16-bit, its samples from 4 KiB in, the file in one piece and a whole number of 4 KiB pages), at its
  * master's rate (15 ips) or that halved once or twice (7.5, 3.75 ips: wav.h's half-band, a smaller file that sounds
- * duller). The library page asks (OCT+ on a WAV: dub_ask, its header read, where it lies mapped, the speeds it can
- * have), and SEL makes it (dub_begin):
+ * duller). The library page asks (REC held on a WAV: dub_ask, its header read, where it lies mapped, the speeds it
+ * can have), and REC makes it (dub_begin):
  *   - its file made through FatFs, all at once: /TAPES/DUB.TMP (made over: a leftover's room freed), its room found in
  *     one piece (f_expand), closed, and where it lies taken from its fast-seek map, as a master's is (one piece, or
  *     not made);
@@ -71,8 +71,8 @@ static void dub_fail(const char *why)           /* given up: its file to go, sai
     dub.state = DB_FAILED;
 }
 
-/* OCT+ on WAV f in the folder at: its header read and where it lies mapped, the page asking its speed (DB_ASK): 1, or
- * 0 (not a WAV a dub can be made of: said) */
+/* REC held on WAV f in the folder at: its header read and where it lies mapped, the page asking its speed (DB_ASK):
+ * 1, or 0 (not a WAV a dub can be made of: said) */
 static int dub_ask(const char *at, const char *f)
 {
     const mw_info_t *w = &sk.w[SK_SRC];
@@ -109,7 +109,7 @@ static void dub_speed(int32_t e)                /* SELECT while it asks: the spe
     dub.sh = (uint8_t)(v < 0 ? 0 : v > (int32_t)dub.sh_max ? dub.sh_max : v);
 }
 
-/* SEL while it asks: its file made (FatFs: nothing under way on the stick), its pages from here (dub_pump) */
+/* REC while it asks: its file made (FatFs: nothing under way on the stick), its pages from here (dub_pump) */
 static void dub_begin(void)
 {
     const mw_info_t *w = &sk.w[SK_SRC];
