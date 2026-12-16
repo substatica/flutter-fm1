@@ -36,6 +36,9 @@ enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_LOG, OBJ_NOBJ };
  * dropout blocks since its tape went on), deckN_stick (1: deck N on a stick's master) */
 #define APP_HOST_EXPECT
 int app_expect(const char *what, int *got);
+#ifdef PLAT_WEB
+#define APP_WEB                          /* app/web.c: the browser emulator's exports of our own (its stick) */
+#endif
 
 /* the contract: the platform calls these */
 void app_init(void);

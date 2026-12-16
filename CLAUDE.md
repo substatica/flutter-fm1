@@ -30,7 +30,10 @@ Design: docs/DESIGN.md. Sources and licences: docs/SOURCES.md. Prior art: docs/I
     `stick_check.c` checking the dubs and the sessions after.
 - `app/docs/MANUAL.md` (the player's manual, its screenshots in `app/docs/img`) and `app/site/landing.md`: where
   fm1-base's site tool looks for them. `tools/make_site.sh X.Y` makes the site (release build, installer, manual)
-  in `app/build/site`, with no browser emulator yet.
+  in `app/build/site`, with the browser emulator.
+- `app/web.c` and `app/web/`: our part of the browser emulator (DESIGN §8.3; `sh tools/build.sh --web`, Emscripten):
+  its USB stick (`emu/stick/`, `stick/stick_fs.c`), the page's panel for it (`emu/app.js`) and the worklet's side
+  (`emu/app_worklet.js`). `emu/stick/session.txt` is made by `node tests/emu_test.mjs --session`.
 
 ## Rules
 
@@ -57,6 +60,8 @@ Design: docs/DESIGN.md. Sources and licences: docs/SOURCES.md. Prior art: docs/I
   change to the app's stick, library, dub, session or MIDI code (and `screens` when the screen changes, for the manual). The JieLi toolchain is Linux x86-64 only:
   build firmware in WSL or CI (`sh tools/build.sh`), and run a change in the host simulator (`--host`) before it
   goes on the device. fm1-base allows no inline asm in app code.
+- After a change to the emulator's part, or to the stick or session code it runs: `sh tools/build.sh --web` (WSL), then
+  `node tests/emu_test.mjs` and `node tests/emu_browser.mjs` (Node 22 or later; on Windows too).
 - On the device, read what happened with `python tools/flutter_log.py` (the FM-1's USB serial port; `--cmd stat`,
   `--seconds N`). Log new states and failures through `dbg_log` (main loop only); the render only counts.
 - Ask before installing on the FM-1.

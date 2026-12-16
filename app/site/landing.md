@@ -28,6 +28,7 @@ The Amazon and AliExpress links are referral links: buying through them supports
 
 ## Get it
 
+- [Try it in your browser](emu/): the same firmware in a web page, with demo loops or your own WAVs. No FM-1 needed.
 - [Install](install/) it from Chrome or Edge, with the FM-1 connected by USB.
 - The [Manual](manual/) explains how to set it up, the library, the decks, the pages and the keys.
 - [Download {{PKG}}](firmware/{{PKG}}) to use the command-line installer: `python3 tools/fm1_install.py {{PKG}}`.

@@ -2919,7 +2919,7 @@ static void dot(int32_t x, int32_t y, uint16_t c) { cv_rect(x, y, 1, 1, c); }
 
 static int32_t rnd(float v) { return (int32_t)(v + (v >= 0.0f ? 0.5f : -0.5f)); }
 
-static void ring(int32_t cx, int32_t cy, int32_t r, uint16_t c)   /* a circle (the midpoint way) */
+static void circle(int32_t cx, int32_t cy, int32_t r, uint16_t c)   /* a circle (the midpoint way) */
 {
     int32_t x = r, y = 0, err = 1 - r;
     while (x >= y) {
@@ -3016,8 +3016,8 @@ static void tangent(float cx, float cy, float r1, float qx, float qy, float r2, 
 static void hub(int32_t cx, int32_t cy, float turns, uint16_t c)
 {
     uint32_t i;
-    ring(cx, cy, (int32_t)SPOOL_R, c);          /* the spool the tape winds on */
-    ring(cx, cy, 4, c);                         /* its hole, three teeth turning in it */
+    circle(cx, cy, (int32_t)SPOOL_R, c);          /* the spool the tape winds on */
+    circle(cx, cy, 4, c);                         /* its hole, three teeth turning in it */
     for (i = 0; i < 3u; i++) {
         float a = 6.2831853f * (turns + (float)i / 3.0f);
         int32_t x = cx + rnd(fm_cosf(a) * 3.0f), y = cy + rnd(fm_sinf(a) * 3.0f);
@@ -3037,7 +3037,7 @@ static void cassette(int32_t x0, int32_t y0, const float *r, const float *turns,
         for (i = 0; i < 2u; i++) {
             int32_t bx = i ? x0 + 107 : x0, sg = i ? -1 : 1;
             float t[4];
-            ring(bx + sg * HUB_X, y0 + HUB_Y, rnd(r[i]), tape);
+            circle(bx + sg * HUB_X, y0 + HUB_Y, rnd(r[i]), tape);
             tangent((float)HUB_X, (float)HUB_Y, r[i], (float)ROLL_X, (float)ROLL_Y, (float)ROLL_R, t);
             line(bx + sg * rnd(t[0]), y0 + rnd(t[1]), bx + sg * rnd(t[2]), y0 + rnd(t[3]), tape);
         }
@@ -3045,7 +3045,7 @@ static void cassette(int32_t x0, int32_t y0, const float *r, const float *turns,
     }
     for (i = 0; i < 2u; i++) {
         int32_t bx = i ? x0 + 107 : x0, sg = i ? -1 : 1;
-        ring(bx + sg * ROLL_X, y0 + ROLL_Y, ROLL_R, ink);
+        circle(bx + sg * ROLL_X, y0 + ROLL_Y, ROLL_R, ink);
         hub(bx + sg * HUB_X, y0 + HUB_Y, turns[i], ink);
     }
 }

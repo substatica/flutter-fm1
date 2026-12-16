@@ -43,6 +43,14 @@ always reach it to update it: switch it off and on, and connect it.
 To go back to M-VAVE's own firmware, use the last section of the install page. For an FM-1 that doesn't start, see
 Troubleshooting.
 
+### Try it in your browser
+
+The site's [emulator](https://substatica.github.io/flutter-fm1/emu/) is this same firmware running in a web page, with
+a USB stick of demo loops in it, so you can try everything here without an FM-1. Press **Switch on**, then **Set USB
+PORT to STICK**, then PLAY. Drop your own WAVs on the page to put them on its stick, and download the dubs you make.
+The stick is kept in your browser: nothing is uploaded. In Chrome, Edge and Firefox, **MIDI ports** plays it from a
+MIDI controller.
+
 ---
 
 ## 2. What you need

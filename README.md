@@ -18,6 +18,9 @@ packages are on the [releases page](https://github.com/substatica/flutter-fm1/re
 **To play loops from a USB drive you also need a USB-C OTG charge splitter cable or a powered USB hub**, as the FM-1
 doesn't power its USB port: see [Hardware](#hardware).
 
+To try it without an FM-1, the [emulator](https://substatica.github.io/flutter-fm1/emu/) is the same firmware running
+in your browser, with demo loops or your own WAVs on its USB stick.
+
 ## The idea
 
 - **Four tape decks**, each running a loop of its own length, so they drift against each other as Eno's tape loops
@@ -181,6 +184,7 @@ The Amazon and AliExpress links are referral links: buying through them supports
                                                        # to 16, 64 s shared), from your own WAVs: local/dev_loops.h
   sh tools/build.sh                                    # app/build/flutter.fwsc
   sh tools/build.sh --host                             # the host simulator (DESIGN §8.1)
+  sh tools/build.sh --web                              # the browser emulator, app/build/emu (DESIGN §8.3; Emscripten)
   python platform/fm1-base/tools/fm1_install.py app/build/flutter.fwsc   # needs mido and python-rtmidi
   ```
 

@@ -7,6 +7,8 @@
 #   AC79_SDK          default ~/fw-AC79_AIoT_SDK        (AC79NN_SDK_V1.2.1; only cpu/wl82/tools/{uboot.boot,
 #                                                        cfg_tool.bin,cfg/eq_cfg_hw.bin}; build.py checks their hashes)
 #   PYTHON            default python3, or the first of ~/.felucca-venv, ~/.venvs/murmur that has Pillow
+#   EMSDK             with --web only (the browser emulator, app/build/emu: docs/DESIGN.md §8.3): Emscripten, if its emcc is
+#                     not on the PATH; default ~/emsdk
 # No tapes are built in: they come from a stick's library. A developer's build has loops in the firmware if
 # local/dev_loops.h is there (tools/make_loops.py, your own audio, not in git). The platform (fm1-base + felucca-bsp
 # at pinned commits, with patches/) is fetched first if it is missing.
@@ -24,6 +26,17 @@ if [ -z "$PYTHON" ]; then
             break
         fi
     done
+fi
+case " $* " in *" --web "*)
+    command -v emcc > /dev/null || PATH="${EMSDK:-$HOME/emsdk}/upstream/emscripten:$PATH"
+    command -v emcc > /dev/null || { echo "build: --web needs Emscripten (emcc on the PATH, or EMSDK)" >&2; exit 1; } ;;
+esac
+# what goes online never has a developer's own audio in it: no release and no browser emulator with local/dev_loops.h
+if [ -f local/dev_loops.h ]; then
+    case " $* " in *" --release"* | *" --web "*)
+        echo "build: local/dev_loops.h is there (your own audio): move it away to build a release or the emulator" >&2
+        exit 1 ;;
+    esac
 fi
 if [ -f local/dev_loops.h ]; then echo "build: a developer's build, with the loops of local/dev_loops.h built in"; fi
 # every release a beta for now (docs/DESIGN.md D7): --release X.Y builds X.Y-beta (flutter-X.Y-beta.fwsc, its version
@@ -44,4 +57,15 @@ for a in "$@"; do
     set -- "$@" "$a"
     prev=$a
 done
+case " $* " in *" --web "*)                      # the emulator's stick: its page's modules, and FatFs for the page
+    "$PYTHON" platform/fm1-base/tools/build.py app "$@"
+    rm -rf app/build/emu/o2 app/build/emu/web         # (its object files: not the page's)
+    "$PYTHON" tools/emu_page.py app/build/emu/index.html
+    mkdir -p app/build/emu/stick
+    cp app/web/emu/stick/* app/build/emu/stick/
+    emcc -O2 -std=gnu99 -w -DFF_USE_MKFS=1 -DFM1B_SD_EXFAT=1 -Iplatform/fm1-base/lib --no-entry -sSTANDALONE_WASM \
+        -sSTACK_SIZE=262144 -sINITIAL_MEMORY=50331648 -sFILESYSTEM=0 -o app/build/emu/stick/stick.wasm app/web/stick/stick_fs.c
+    echo "emu      the stick's files: app/build/emu/stick ($(wc -c < app/build/emu/stick/stick.wasm) B wasm)"
+    exit 0 ;;
+esac
 exec "$PYTHON" platform/fm1-base/tools/build.py app "$@"

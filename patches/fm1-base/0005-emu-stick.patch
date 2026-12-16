@@ -1,0 +1,67 @@
+--- a/host/plat_host.c
++++ b/host/plat_host.c
+@@ -2,7 +2,8 @@
+  * Copyright (C) 2026 Charles Vestal
+  * Changes for flutter (MPL-2.0, as the file), marked "(flutter)": a USB stick on the host's port (usb_drive:
+  * plat_drive_*, an image file; the script's "usbh stick FILE", FM1B_DRIVE_IMAGE; expect drive, drive_reads,
+- * drive_writes); a transfer begun (plat_drive_begin) ending once its modelled time has passed */
++ * drive_writes); a transfer begun (plat_drive_begin) ending once its modelled time has passed, and a loop waiting for it
++ * costing the main loop what is left of that; in the browser (PLAT_WEB) the stick's sectors the app's (its web.c) */
+ /* fm1-base on the host: the whole app (UI, engine, saved state) against a simulated FM-1 driven by a script.
+  * Audio goes to a WAV, the screen to PNGs, the lights to text, MIDI out to a log. The device-only
+  * parts (the BSP, USB, update, flash driver) are replaced by plat.h implemented here. (From X0X's x0x_host, by way
+@@ -487,10 +488,20 @@
+     uhs_n = 0;
+     uhs.drive = 0;
+ }
++#ifdef PLAT_WEB                                 /* (the browser's: the app's web.c has it, APP_WEB) */
++#if FM1B_USB_DRIVE
++uint32_t web_stick_sectors(void);               /* its sectors (0: none in) */
++int web_stick_move(uint32_t lba, void *buf, uint32_t n, int write);   /* 0, or not 0: failed */
++#else
++static uint32_t web_stick_sectors(void) { return 0; }
++#endif
++#endif
+ static int usbh_stick_open(void)                /* found: 1 its image opened (whole 512-byte sectors), 0 not */
+ {
+     usbh_stick_close();
+-#ifndef PLAT_WEB
++#ifdef PLAT_WEB
++    uhs_n = web_stick_sectors();
++#else
+     if (uhs_img[0] && (uhs_f = fopen(uhs_img, "r+b")) != 0) {
+         fseek(uhs_f, 0, SEEK_END);
+         uhs_n = (uint32_t)(ftell(uhs_f) / 512);
+@@ -711,8 +722,11 @@
+ static int uhs_cmd_us = -1, uhs_sec_us = -1;
+ static int usbh_stick_move(uint32_t lba, void *buf, uint32_t n, int write)   /* the image's sectors: 0, DRIVE_E_IO */
+ {
+-    fseek(uhs_f, (long)lba * 512, SEEK_SET);
+     *(write ? &uhs_writes : &uhs_reads) += n;
++#ifdef PLAT_WEB
++    return web_stick_move(lba, buf, n, write) ? DRIVE_E_IO : 0;
++#endif
++    fseek(uhs_f, (long)lba * 512, SEEK_SET);
+     if (write ? fwrite(buf, 512, n, uhs_f) != n || fflush(uhs_f) : fread(buf, 512, n, uhs_f) != n)
+         return DRIVE_E_IO;
+     return 0;
+@@ -766,8 +780,17 @@
+ }
+ int plat_drive_poll(void)
+ {
+-    if (uhs_ab.on == 1 && plat_drive_sectors() && (!uhs_ab.polled++ || (int32_t)(plat_ms() - uhs_ab.due) < 0))
+-        return 0;
++    static uint32_t at, spun;                   /* polled over and over in one ms: the app waits for its end in a loop, */
++    if (uhs_ab.on == 1 && plat_drive_sectors() && (!uhs_ab.polled || (int32_t)(plat_ms() - uhs_ab.due) < 0)) {
++        uhs_ab.polled = 1;
++        spun = at == plat_ms() ? spun + 1u : 0u;
++        at = plat_ms();
++        if (spun < 1000u)
++            return 0;
++        host_stall_us += (int32_t)(uhs_ab.due - at) > 0 ? (uint64_t)(uhs_ab.due - at) * 1000u : 0u;   /* where plat_ms
++                                                 * stands still: what is left of it costs the main loop that long */
++        spun = 0;
++    }
+     usbh_stick_settle();
+     if (uhs_ab.on != 2)
+         return DRIVE_E_NONE;

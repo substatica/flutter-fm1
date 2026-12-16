@@ -17,6 +17,8 @@ app_end = 0xDC000              # a bigger app slot, for the loops (fm1-base READ
 ram_layout = "packed"          # RAM code, .data/.bss and the pool in one budget (464 KiB, 8 KiB kept spare) instead
                                # of three fixed boxes: the stick build's pool is over the fixed one's (DESIGN.md §5)
 words = "words.tsv"
+emu = ["reboot", "midi"]       # the browser emulator's parts (tools/build.sh --web): Restart, and the computer's MIDI ports;
+                               # the USB stick is our own (app/web, docs/DESIGN.md §8.3)
 ble = false                    # never JieLi's Bluetooth stack (its binary libraries: GPL-3.0 conflict)
 # the site and firmware.json (docs/FIRMWARE-JSON.md)
 tagline = "Experimental Tape Machine"
@@ -25,7 +27,7 @@ licence = "GPL-3.0-only"
 credits = "Built on fm1-base and felucca-bsp; reverb from Mutable Instruments Clouds (Emilie Gillet, MIT) as ported in murmur."
 title = "flutter"
 author = "substatica"
-description = "Beta. An Experimental Tape Machine: four tape decks playing loops from WAV files on a USB stick, each at its own speed and length, so they drift against each other. Each deck has a motor to drag, push, stop and reverse, tape character (wow, flutter, age, saturation, damage) and sends to a tape echo, a reverb, a chorus and a flanger. Choose your WAVs in its library, any of them on any deck, and make dubs of them at 15, 7.5 or 3.75 ips. Recording onto the loops comes next. Needs a FAT32 or exFAT USB stick on a powered OTG cable."
+description = "Beta. An Experimental Tape Machine: four tape decks playing loops from WAV files on a USB stick, each at its own speed and length, so they drift against each other. Each deck has a motor to drag, push, stop and reverse, tape character (wow, flutter, age, saturation, damage) and sends to a tape echo, a reverb, a chorus and a flanger. Choose your WAVs in its library, any of them on any deck, and make dubs of them at 15, 7.5 or 3.75 ips. Start, stop and play it over MIDI. Recording onto the loops comes next. Needs a FAT32 or exFAT USB stick on a powered OTG cable."
 tags = ["sampler", "ambient", "experimental"]
 install = "https://substatica.github.io/flutter-fm1/install/"   # (the site: tools/make_site.sh, on gh-pages)
 site = "https://substatica.github.io/flutter-fm1/"

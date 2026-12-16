@@ -116,7 +116,7 @@ static void dbg_log(const char *f, ...)
 {
     va_list ap;
     uint32_t ms = plat_ms();
-#ifdef PLAT_HOST
+#if defined(PLAT_HOST) && !defined(PLAT_WEB)
     uint32_t from = dbg.w;
 #endif
     dbg_num(ms / 1000u, 10u, 0, 0);
@@ -128,8 +128,9 @@ static void dbg_log(const char *f, ...)
     va_end(ap);
     dbg_put('\n');
     dbg.check = dbg_sum();
-#ifdef PLAT_HOST
-    for (; from != dbg.w; from++)               /* (the host simulator has no console: the line to stderr) */
+#if defined(PLAT_HOST) && !defined(PLAT_WEB)
+    for (; from != dbg.w; from++)               /* (the host simulator has no console: the line to stderr; the browser
+                                                 * emulator has no stderr: web.c's web_log reads the ring) */
         fputc(dbg.t[from % FLOG_RING], stderr);
 #endif
 }

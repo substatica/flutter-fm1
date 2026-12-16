@@ -1090,6 +1090,39 @@ them; `tests/host/png_pack.py` deflates them (~150 KB for the nineteen).
   with fm1-base's `tools/fm1_remote.py crashes` and `stats`). flutter adds its dropouts, the streamer's gap, the
   worst load and whether decks play to the stats.
 
+### 8.3 The browser emulator
+
+The whole firmware in a web page (`sh tools/build.sh --web`: `app/build/emu`; the site's `emu/`): the host simulator
+(§8.1) compiled to WebAssembly and run in an AudioWorklet, with fm1-base's page for the panel, the screen and the
+lights (its `web/emu`). It isn't a copy of flutter: `app.c` and the engine are the same source, so it has the same
+controls, faults and limits. From fm1-base's optional parts it has **reboot** (Restart, the update mode) and **midi**
+(the computer's MIDI ports, in as from the USB port: part 10 of the manual can be tried on it).
+
+Our own part is the USB stick, as flutter has nothing to play without one:
+
+- **Its sectors** are a sparse disk (`app/web/emu/stick/disk.js`): 512 MiB, FAT32, in pieces of 64 KiB made as they
+  are first written, so a new stick with its demo loops takes about 7 MiB of memory. The worklet has the stick the
+  firmware reads and writes (`app_worklet.js`; `app/web.c`'s `stick_move`, copies in memory, never a wait); the page
+  has a copy, sent what changed every half second.
+- **Its speed** is the first stick's, as measured on the FM-1 (§3): 0.5 ms a command and 0.47 ms a sector, about
+  940 KiB/s, so pages take as long to come as there. A slower stick's dropouts aren't shown.
+- **Its files** are read and written by the firmware's own FatFs, compiled for the page (`app/web/stick/stick_fs.c` to
+  `stick.wasm`; `volume.js`): the stick formatted, the demo loops made (`demo.h`, the screenshots' ones), WAVs added in
+  one piece, dubs downloaded. Two FatFs on one volume would spoil it, so files change only while the stick is out of
+  the FM-1: the page pulls it out, changes it and plugs it in again, and the session (§3) puts the decks back.
+- **It is kept** in the browser (IndexedDB, `keep.js`), a record a piece, each save one transaction: a page closed in
+  the middle leaves what a stick pulled out would have. One tab has it at a time; another gets a copy.
+- **A new stick has a session** (`stick/session.txt`), so the first thing a visitor can do is press PLAY: Pad, Bells,
+  Beat 90 and Drone on the decks. `node tests/emu_test.mjs --session` makes it by playing the emulator: run it again
+  if the session's format or the demo loops change.
+- **At power-on the USB port is a device**, as on the FM-1 (§3); a button on the page turns USB PORT to STICK.
+
+`tests/emu_test.mjs` runs `app.wasm` and its worklet under Node (fm1-base's `emu_harness.mjs`), playing both the page
+and the player: the stick's files, the session back, four decks for 15 s with no dropout, MIDI, a dub made and read
+back from the page's copy, the stick pulled out and changed, a restart. `tests/emu_browser.mjs` opens the page in a
+headless Chrome: the sound running, the buttons, the stick kept across a reload, a WAV added, a second tab, a phone's
+width. Both want Node 22 or later.
+
 ## 9. Milestones
 
 - **M0, done:** the engine, the send effects, the tests and the render tool; this design.
@@ -1203,15 +1236,16 @@ them; `tests/host/png_pack.py` deflates them (~150 KB for the nineteen).
   - Manual and site. **Drafted (2026-12-12):** `app/docs/MANUAL.md` (for players: what you need, the library and
     Make dub, the decks, the pages, the keys, the settings, what is written on the stick, troubleshooting) with the
     simulator's screenshots, and the site's front page `app/site/landing.md`, where fm1-base's `make_site.py` looks for
-    them; `fm1.toml` has the site's `install`, `site` and `screenshot` for firmware.json (substatica.github.io/flutter-fm1). `make_site.py` also wants the browser emulator's build (`emu/app.wasm`),
-    which flutter does not have yet (next item).
+    them; `fm1.toml` has the site's `install`, `site` and `screenshot` for firmware.json (substatica.github.io/flutter-fm1). `make_site.py` also wants the browser emulator's build (`emu/app.wasm`; below).
   - The site without the emulator. **Made (2026-12-15):** `tools/make_site.sh X.Y [OUT]` builds the release and
     the site, with `--no-emu` (`patches/fm1-base/0003-site-without-emu.patch`: no `emu/`, no Emulator link; the
     pages' header shown for a title of the firmware's name in any case, as flutter's "flutter" is FLUTTER in
     fm1.toml): the front page, the web installer, the manual and the download. On the repository's `gh-pages` branch. The installer's page also has flutter's own
     words on powering a USB drive (`app/site/install.html`, put there by `0004-site-install-words.patch`).
-  - The browser emulator, with a RAM-backed drive.
+  - The browser emulator. **Built (2026-12-16, §8.3)**, in Chrome on the PC; `tools/make_site.sh` puts it on the site
+    from 0.2-beta on. Safari, Firefox and a phone are still to be tried.
   - Release. **0.1-beta, the first (2026-12-16):** the repository public, the package on its releases page, the site.
+    **0.2-beta (2026-12-16):** MIDI in, and the browser emulator on the site. MIDI through the real jack is untried.
 - **Later:** a computer's audio as a source (with the SD card, D5); a voice on the keys (D5); a hub with a stick
   and an audio interface; LINK (the four decks as one four-track); lift and drop
   between decks (OP-1); splice markers (`cue` chunk, Morphagene); loop lengths locked to MIDI clock.
