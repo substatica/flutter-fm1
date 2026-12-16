@@ -632,8 +632,20 @@ static void stream_pump(void)
     pump.last = plat_ticks24();
 }
 
-void app_loop(void) { stream_pump(); }
-void app_blit_gap(void) { stream_pump(); }
+static void midi_pump(int gap);                 /* (midi.c: what has come in; in a gap, the transport alone) */
+#ifdef PLAT_HOST
+static int midi_expect(const char *what, int *got);
+#endif
+void app_loop(void)
+{
+    stream_pump();
+    midi_pump(0);
+}
+void app_blit_gap(void)
+{
+    stream_pump();
+    midi_pump(1);
+}
 
 /* ------------------------------------------------------------------------------------------- the settings --- */
 /* A button a page of options under the tapes, in sets of four (ALGO scrolls a page's sets, ticks on the right):
@@ -728,7 +740,8 @@ static const char *const LB_NAME[NLB] = {"PLAY", "MUTE", "DRAG", "PUSH", "REVERS
 static const uint8_t SPEED_STEP[NSTEPS] = {1u, 2u, 5u, 10u};   /* PRESET's and SPEED's, hundredths a detent */
 #define NACCENTS 8
 #define CFG_MAGIC 0xF1u
-#define CFG_VER 5u                              /* (4: no RESUME SESSION, its byte 0; 3: no CHANGE TAPE, 10 bytes;
+#define CFG_VER 6u                              /* (5: no MIDI, 12 bytes; 4: no RESUME SESSION either, its
+                                                 * byte 0; 3: no CHANGE TAPE, 10 bytes;
                                                  * 2: no WAV LOOPS either, its byte 0; 1: one third key, PLAY and MUTE
                                                  * fixed either side of it) */
 
@@ -742,7 +755,10 @@ static struct {
     uint8_t wav_loops;                          /* 1: a tape loads on its WAV's own loop points, if it has them */
     uint8_t change;                             /* CHANGE TAPE: 0 at once, 1 as the tape playing comes round */
     uint8_t resume;                             /* RESUME SESSION: 1, the stick keeps the session (session.c) */
+    uint8_t midi;                               /* MIDI IN: MI_* (midi.c): 0 off, 1 start and stop alone, 2 all of it */
+    uint8_t midi_ch;                            /* MIDI CHANNELS: the first of the five, 0 .. MIDI_CH_MOST */
 } cfg;
+#define MIDI_CH_MOST 11u                        /* (channels 12 to 16) */
 
 static void cfg_load(void)                      /* the saved settings, or the defaults (once: the boot screen's first) */
 {
@@ -767,6 +783,7 @@ static void cfg_load(void)                      /* the saved settings, or the de
         cfg.wav_loops = 1;
         cfg.change = 0;
         cfg.resume = 1;
+        cfg.midi = 2;
         n = (int)sizeof cfg;
     } else if (n == 10 && b[0] == CFG_MAGIC && (b[1] == 2u || b[1] == 3u)) {   /* 2's and 3's: the same so far */
         for (i = 0; i < 10u; i++)
@@ -776,21 +793,27 @@ static void cfg_load(void)                      /* the saved settings, or the de
             cfg.wav_loops = 1;                  /* (WAV LOOPS on) */
         cfg.change = 0;                         /* (CHANGE TAPE at once) */
         cfg.resume = 1;
+        cfg.midi = 2;                           /* (and all the MIDI, from channel 1) */
+        n = (int)sizeof cfg;
+    } else if (n == 12 && b[0] == CFG_MAGIC && (b[1] == 4u || b[1] == 5u)) {   /* 4's and 5's: the same so far */
+        for (i = 0; i < 12u; i++)
+            c[i] = b[i];
+        if (b[1] == 4u)
+            cfg.resume = 1;                     /* (RESUME SESSION on) */
+        cfg.ver = CFG_VER;
+        cfg.midi = 2;
         n = (int)sizeof cfg;
     } else if (n == (int)sizeof cfg) {
         for (i = 0; i < sizeof cfg; i++)
             c[i] = b[i];
-        if (cfg.ver == 4u) {                    /* (4's: the same, RESUME SESSION on) */
-            cfg.ver = CFG_VER;
-            cfg.resume = 1;
-        }
     }
     for (i = 0; i < NLIVE && n == (int)sizeof cfg; i++)
         if (cfg.live[i] >= NLB)
             n = 0;
     if (n != (int)sizeof cfg || cfg.magic != CFG_MAGIC || cfg.ver != CFG_VER || cfg.drag_ds < 5u ||
         cfg.drag_ds > 80u || cfg.motor_ds > 30u || cfg.step >= NSTEPS || cfg.accent >= NACCENTS || cfg.wav_loops > 1u ||
-        cfg.change > 1u || cfg.resume > 1u) {
+        cfg.change > 1u || cfg.resume > 1u || cfg.midi > 2u ||
+        cfg.midi_ch > MIDI_CH_MOST) {
         cfg.magic = CFG_MAGIC;
         cfg.ver = CFG_VER;
         cfg.live[0] = LB_PLAY;
@@ -803,6 +826,8 @@ static void cfg_load(void)                      /* the saved settings, or the de
         cfg.wav_loops = 1;
         cfg.change = 0;
         cfg.resume = 1;
+        cfg.midi = 2;
+        cfg.midi_ch = 0;
     }
 }
 
@@ -810,17 +835,26 @@ static const char *const ACCENT_NAME[NACCENTS] = {"ORANGE", "AMBER", "RED", "PIN
 static const uint16_t ACCENT_RGB[NACCENTS] = {RGB(212, 97, 46),  RGB(226, 160, 48), RGB(214, 64, 64),
                                               RGB(226, 102, 150), RGB(156, 112, 226), RGB(74, 138, 226),
                                               RGB(64, 186, 196),  RGB(104, 186, 92)};
+static const char *const MIDI_NAME[3] = {"OFF", "START AND STOP", "EVERYTHING"};   /* (cfg.midi) */
 static uint16_t accent = RGB(212, 97, 46);      /* ACCENT_RGB[cfg.accent]: C_SEL */
+
+/* MIDI's part in it (midi.c): the pitch bends, each tape's and the shared channel's, 1 at rest; locked, the last one
+ * sent. After a Start, a Stop or a Continue, for a moment, a motor that gets there within a block of the render (its
+ * level and its speed glide across it: no click) */
+#define MIDI_MOTOR 0.0025f
+static float md_bend[TP_DECKS + 1u] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f}, md_bend_lk = 1.0f;
+static uint32_t md_snap;                        /* plat_ms | 1 of the Start (0: none) */
 
 static void apply(void)                         /* the settings to the engine (main loop: it reads them each block) */
 {
     uint32_t k, i;
-    float tmax = fx_echo_max(), motor = (float)cfg.motor_ds * 0.1f, drag = (float)cfg.drag_ds * 0.1f;
+    float tmax = fx_echo_max(), motor = md_snap ? MIDI_MOTOR : (float)cfg.motor_ds * 0.1f,
+          drag = (float)cfg.drag_ds * 0.1f;
     int lk_drag = 0, lk_push = 0;
     for (k = 0; k < TP_DECKS; k++) {
         tp_params_t *p = &eng.deck[k].p;
         const uint8_t *s = st.set[k];
-        p->speed = (float)st.speed[k] * 0.01f * st.trim[k];
+        p->speed = (float)st.speed[k] * 0.01f * st.trim[k] * md_bend[k] * md_bend[TP_DECKS];
         p->ratio = st.lk_ratio[k];
         p->motor = motor;
         p->level = st.mute[k] || (st.going >> k & 1u) ? 0.0f : (float)s[S_LEVEL] * 0.01f;   /* (the engine glides
@@ -863,7 +897,7 @@ static void apply(void)                         /* the settings to the engine (m
             }
     }
     /* the lock's transport: its speed and motor, DRAG and PUSH on any tape its */
-    eng.lock.speed = (float)st.lk_speed * 0.01f;
+    eng.lock.speed = (float)st.lk_speed * 0.01f * md_bend_lk;
     eng.lock.motor = motor;
     eng.lock.play = st.lk_play;
     if (lk_drag || lk_push) {
@@ -972,10 +1006,11 @@ static void cfg_log(const char *what)
 {
     char a[12];
     dbg_log("settings %s: live buttons %s %s %s, drag %u.%u s, motor %u.%u s, speed step %s, WAV loops %s, change "
-            "tape %s, accent %s", what, LB_NAME[cfg.live[0]], LB_NAME[cfg.live[1]], LB_NAME[cfg.live[2]],
+            "tape %s, accent %s, MIDI %s from channel %u", what, LB_NAME[cfg.live[0]], LB_NAME[cfg.live[1]],
+            LB_NAME[cfg.live[2]],
             cfg.drag_ds / 10u, cfg.drag_ds % 10u, cfg.motor_ds / 10u, cfg.motor_ds % 10u,
             dbg_c2(SPEED_STEP[cfg.step], a), cfg.wav_loops ? "on" : "off", cfg.change ? "at its loop" : "at once",
-            ACCENT_NAME[cfg.accent]);
+            ACCENT_NAME[cfg.accent], MIDI_NAME[cfg.midi], cfg.midi_ch + 1u);
 }
 
 static void dbg_decks(void)
@@ -1607,14 +1642,24 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             *got = (int)d->lk_lost;
         else if (!strcmp(what + 6, "ms"))       /* (its head, ms from its loop's start) */
             *got = d->loaded ? ((int)d->pos - (int)st.lstart[st.tape[what[4] - '1']]) * 1000 / (int)d->tape.rate : 0;
-        else
-            return 0;
+        else if (!strcmp(what + 6, "goal"))     /* (the speed the engine is set to, thousandths: a bend's in it) */
+            *got = (int)(d->p.speed * 1000.0f + (d->p.speed < 0.0f ? -0.5f : 0.5f));
+        else {                                  /* (a setting of its own by its dial's name: deck1_AGE) */
+            uint32_t i;
+            for (i = 0; i < NS && strcmp(what + 6, DIAL_NAME[i]); i++)
+                ;
+            if (i == NS)
+                return 0;
+            *got = st.set[what[4] - '1'][i];
+        }
         return 1;
     }
     if (!strcmp(what, "ses_saves"))             /* (sessions saved; its number; tapes put back, left out; loading) */
         *got = (int)ses.saves;
     else if (!strcmp(what, "ses_num"))
         *got = (int)ses.num;
+    else if (midi_expect(what, got))
+        return 1;
     else if (!strcmp(what, "ses_back"))
         *got = (int)ses.back;
     else if (!strcmp(what, "ses_missing"))
@@ -1640,7 +1685,14 @@ int app_expect(const char *what, int *got)      /* (app.h) */
         *got = st.time_ms;
     else if (!strcmp(what, "ask"))              /* (SHIFT + FX asking: the deck, from 1; SHIFT + SAVE: 5; 0: none) */
         *got = ui.ask != 0u && plat_ms() - ui.ask < ASK_MS ? (int)ui.ask_what + 1 : 0;
-    else if (!strcmp(what, "lk_speed"))
+    else if (what[0] == 'f' && what[1] == 'x' && what[2] == '_') {   /* (the effects' own, as the session has them) */
+        uint32_t i;
+        for (i = 0; i < NFXS && strcmp(what + 3, SES_FX[i]); i++)
+            ;
+        if (i == NFXS)
+            return 0;
+        *got = st.fxs[i];
+    } else if (!strcmp(what, "lk_speed"))
         *got = st.lk_speed;
     else if (!strcmp(what, "lk_play"))
         *got = st.lk_play;
@@ -1950,25 +2002,20 @@ static void speed_turn(int32_t e)               /* the selected tape's speed (SH
  * decks with one tape share it). START moved, the tape goes to it (tp_seek: the old place fades out), so the new start
  * is heard at once (a change cued: it starts there anyway); END moved, a head past it goes round to the start through
  * the splice's fade (the engine's) */
+static int loop_put(uint32_t r, uint32_t d, int32_t at);
 static void loop_turn(uint32_t d, int32_t e)
 {
     uint32_t k, done = 0;
     for (k = 0; k < TP_DECKS; k++) {
         uint32_t r = st.tape[k];
-        int32_t len, rate = (int32_t)rack[r].rate, step, minl;
+        int32_t len, rate = (int32_t)rack[r].rate, step;
         if ((k != st.sel && !ui.shift) || !eng.deck[k].loaded || (done >> r & 1u))
             continue;
         done |= 1u << r;
         len = (int32_t)rack[r].len;
         step = rate / 100 > len / 1000 ? rate / 100 : len / 1000;
         step *= e * (e < 0 ? -e : e);
-        minl = rate / 20 > (int32_t)TP_MIN_LOOP ? rate / 20 : (int32_t)TP_MIN_LOOP;
-        if (len < 2 * minl)
-            continue;
-        if (d == D_START)
-            st.lstart[r] = (uint32_t)clamp((int32_t)st.lstart[r] + step, 0, (int32_t)st.lend[r] - minl);
-        else
-            st.lend[r] = (uint32_t)clamp((int32_t)st.lend[r] + step, (int32_t)st.lstart[r] + minl, len);
+        (void)loop_put(r, d, (int32_t)(d == D_START ? st.lstart[r] : st.lend[r]) + step);
     }
     for (k = 0; k < TP_DECKS && d == D_START; k++)   /* (each deck on a tape whose start moved) */
         if ((done >> st.tape[k] & 1u) && eng.deck[k].loaded && eng.deck[k].next_on == TP_CHANGE_NONE)
@@ -1980,6 +2027,20 @@ static void loop_turn(uint32_t d, int32_t e)
     apply();
     dl.knob_at = plat_ms();
     ui.redraw = ui.redraw_set = 1;
+}
+
+static int loop_put(uint32_t r, uint32_t d, int32_t at)   /* tape r's START or END at sample at, or as near it as the
+                                                 * shortest loop lets it (0: a tape too short to have one) */
+{
+    int32_t len = (int32_t)rack[r].len, rate = (int32_t)rack[r].rate,
+            minl = rate / 20 > (int32_t)TP_MIN_LOOP ? rate / 20 : (int32_t)TP_MIN_LOOP;
+    if (len < 2 * minl)
+        return 0;
+    if (d == D_START)
+        st.lstart[r] = (uint32_t)clamp(at, 0, (int32_t)st.lend[r] - minl);
+    else
+        st.lend[r] = (uint32_t)clamp(at, (int32_t)st.lstart[r] + minl, len);
+    return 1;
 }
 
 static void pick_turn(int32_t e);               /* (HOME's TAPE: below) */
@@ -2166,6 +2227,7 @@ static void ask(uint32_t what)
             st.speed[k] = 100;                  /* (x1.00, forward) */
             st.trim[k] = st.lk_ratio[k] = 1.0f;
             st.mute[k] = 0;                     /* (no mute, no solo) */
+            md_bend[k] = md_bend[TP_DECKS] = md_bend_lk = 1.0f;   /* (nor a MIDI bend) */
         }
         st.time_ms = 450;                       /* (and the effects' own: defaults') */
         for (k = 0; k < NFXS; k++)
@@ -2258,21 +2320,29 @@ static void tape_mute(uint32_t k, int on)       /* a tape muted (its level, and 
 
 /* SEL held: the selected tape soloed, every other muted (it unmuted); already the only one on, every tape unmuted.
  * (SEL pressed: the SOLO page, each tape's MUTE on a dial) */
-static void solo(void)
+static int soloed(uint32_t k)                   /* it alone is on */
+{
+    uint32_t i, alone = !st.mute[k];
+    for (i = 0; i < TP_DECKS; i++)
+        if (i != k && !st.mute[i])
+            alone = 0;
+    return (int)alone;
+}
+
+static void solo_set(uint32_t s, int on)
 {
     char t[8];
-    uint32_t k, alone = !st.mute[st.sel];
+    uint32_t k;
     for (k = 0; k < TP_DECKS; k++)
-        if (k != st.sel && !st.mute[k])
-            alone = 0;
-    for (k = 0; k < TP_DECKS; k++)
-        st.mute[k] = (uint8_t)(!alone && k != st.sel);
+        st.mute[k] = (uint8_t)(on && k != s);
     apply();
-    tape_word(t, st.sel);
-    app_say(alone ? "SOLO OFF" : "SOLO", alone ? "ALL TAPES ON" : t);
-    dbg_log(alone ? "solo off: every tape unmuted" : "tape %u soloed", st.sel + 1u);
+    tape_word(t, s);
+    app_say(on ? "SOLO" : "SOLO OFF", on ? t : "ALL TAPES ON");
+    dbg_log(on ? "tape %u soloed" : "solo off: every tape unmuted", s + 1u);
     ui.redraw = ui.redraw_set = 1;
 }
+
+static void solo(void) { solo_set(st.sel, !soloed(st.sel)); }
 
 /* SEQ: the lock, pressed (every tape on one transport, as one machine: docs/DESIGN.md §4.2), and REWIND ALL, held.
  * Locked, each tape runs at its share of the transport's speed (its own as the lock came on) and keeps its place
@@ -2367,8 +2437,11 @@ static void rewind_all(void)                    /* every tape to its loop's star
 enum { ST_LIVE1, ST_LIVE2, ST_LIVE3, ST_DRAG, ST_MOTOR, ST_STEP, ST_WAVLOOPS, ST_CHANGE, ST_ACCENT,
        ST_USB,                                  /* (drive.c's: the port, never saved) */
        ST_RESUME,                               /* (session.c's: the session kept on the stick) */
+       ST_MIDI, ST_MIDICH, ST_MONITOR,          /* (midi.c's: what it takes; its five channels; the last message) */
        NST };
 #define CFG_ROWS 5                              /* the rows the page shows at once */
+
+#include "midi.c"                               /* MIDI in: the transport, control and program changes */
 
 static void lib_open(int on);
 
@@ -2421,6 +2494,16 @@ static void cfg_turn(int32_t e)                 /* the row's setting, a detent a
     case ST_RESUME:
         cfg.resume = (uint8_t)clamp((int32_t)cfg.resume + e, 0, 1);
         break;
+    case ST_MIDI:
+        cfg.midi = (uint8_t)clamp((int32_t)cfg.midi + e, 0, NMI - 1);
+        midi_rest();
+        break;
+    case ST_MIDICH:
+        cfg.midi_ch = (uint8_t)clamp((int32_t)cfg.midi_ch + e, 0, (int32_t)MIDI_CH_MOST);
+        midi_rest();
+        break;
+    case ST_MONITOR:                            /* (shown alone) */
+        return;
     case ST_USB:                                /* the port: not a setting kept (every start is a device) */
         drv_switch((int)clamp((int32_t)drv.on + e, 0, 2));
         ui.redraw_cfg = 1;
@@ -3239,14 +3322,14 @@ static void draw_cfg(void)
 {
     static const char *const NAME[NST] = {"LIVE BUTTON 1", "LIVE BUTTON 2", "LIVE BUTTON 3", "DRAG AND PUSH",
                                           "MOTOR", "SPEED STEP", "WAV LOOPS", "CHANGE TAPE", "ACCENT", "USB PORT",
-                                          "RESUME SESSION"};
+                                          "RESUME SESSION", "MIDI IN", "MIDI CHANNELS", "MIDI MONITOR"};
     static const char *const LB_DESC[NLB] = {"Plays or pauses", "Mutes, or back", "Held: slows to a stop",
                                              "Held: speeds up to x2", "Turns the tape round", "Held: all into the echo",
                                              "Held: dropouts, snags"};
     const int32_t y0 = HEAD_H + 2, rows_h = 42 * CFG_ROWS;
     uint32_t s, i;
     for (s = 0; s < CFG_ROWS; s++) {
-        char t[16];
+        char t[20], from[32];
         const char *desc = "", *unit = "";
         int on;
         int32_t w, ta, tb;
@@ -3290,6 +3373,20 @@ static void draw_cfg(void)
         case ST_RESUME:
             caps(t, cfg.resume ? "ON" : "OFF", 15u);
             desc = cfg.resume ? "The stick keeps it" : "Starts with an empty rack";
+            break;
+        case ST_MIDI:
+            caps(t, MIDI_NAME[cfg.midi], 15u);
+            desc = cfg.midi == MI_ALL ? "Transport and controls"
+                   : cfg.midi ? "And continue, no controls" : "Nothing in is taken";
+            break;
+        case ST_MIDICH:                         /* ("1 TO 5") */
+            cat_u(t, cat(t, cat_u(t, 0, sizeof t, cfg.midi_ch + 1u), sizeof t, " TO "), sizeof t, cfg.midi_ch + 5u);
+            desc = "Tapes 1 to 4, then shared";
+            break;
+        case ST_MONITOR:
+            midi_text(t, sizeof t);
+            midi_from(from, sizeof from);
+            desc = from;
             break;
         default:
             caps(t, ACCENT_NAME[cfg.accent], 15u);

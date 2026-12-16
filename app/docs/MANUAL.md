@@ -23,8 +23,9 @@ sound) isn't built yet. The boot screen says BETA.
 7. The pages
 8. The keys
 9. The settings
-10. What flutter writes on the stick
-11. Troubleshooting
+10. MIDI
+11. What flutter writes on the stick
+12. Troubleshooting
 
 ---
 
@@ -407,6 +408,9 @@ starts. The decks keep playing meanwhile.
 | ACCENT | The highlight colour: orange, amber, red, pink, violet, blue, cyan or green. | Orange |
 | USB PORT | COMPUTER, STICK or STICK + TEST (below). It's never saved: the FM-1 always starts on COMPUTER. | COMPUTER |
 | RESUME SESSION | ON: the stick keeps your session, and it comes back when the stick goes in. OFF: nothing is kept, and the rack starts empty. A session already on the stick stays there. | ON |
+| MIDI IN | What flutter takes from MIDI (part 10). EVERYTHING; START AND STOP: only Start, Stop and Continue; OFF: nothing. | EVERYTHING |
+| MIDI CHANNELS | The five MIDI channels it listens to: one for each deck, then one for what they share. | 1 TO 5 |
+| MIDI MONITOR | Shows the last MIDI message that came in. There's nothing to change. | |
 
 ### USB PORT
 
@@ -425,7 +429,84 @@ and on.
 
 ---
 
-## 10. What flutter writes on the stick
+## 10. MIDI
+
+Another machine can start and stop the decks, and set most of what the dials do. Connect its MIDI output to the
+FM-1's **MIDI IN** jack with a TRS MIDI cable. The jack works while the USB stick is in. MIDI from a computer on the
+USB port does the same, but only while there's no stick on that port. The FM-1 has no MIDI output jack, so it always
+follows.
+
+The settings have three rows for it, after RESUME SESSION: MIDI IN, MIDI CHANNELS and MIDI MONITOR.
+
+![The settings page: MIDI IN EVERYTHING, MIDI CHANNELS 1 TO 5, MIDI MONITOR CC 74 = 64 from channel 1](img/screen-midi.png "The MIDI settings")
+
+MIDI MONITOR shows the last message that came in, and its channel. If it says NOTHING YET after you press play on the
+other machine, nothing is arriving: check the cable and that the machine sends MIDI. Some TRS MIDI cables and
+adapters are wired the other way round (type A and type B), so try another one.
+
+### Start and stop
+
+These work with any sequencer or drum machine that sends its transport. They have no channel.
+
+| Message | What it does |
+| --- | --- |
+| Start | Every deck plays from its loop's start. |
+| Stop | Every deck pauses where it is. |
+| Continue | Every deck plays on from where it is. |
+
+They act at once, whatever MOTOR is set to, so the loops start in time with the other machine. The tempo isn't
+followed yet: a loop keeps its own length, so match it to the other machine's bars with SPEED, START and END.
+
+### Channels
+
+Each deck has its own MIDI channel, and a fifth is for what the decks share. At first decks 1 to 4 are on channels 1
+to 4 and the shared one is 5. MIDI CHANNELS moves all five together, up to 12 to 16.
+
+### A deck's channel
+
+| Message | What it sets |
+| --- | --- |
+| Program change 1 to 64 | The deck's tape, by its place on the rack. CHANGE TAPE in the settings applies. |
+| Program change 128 | Takes the deck's tape off (EMPTY). |
+| Pitch bend | Bends the speed up to two semitones either way. It isn't kept as the deck's speed. |
+| CC 1 (mod wheel) | WOBBLE |
+| CC 7 | LEVEL |
+| CC 10 | PAN, 64 in the centre |
+| CC 20 | SPEED: 0 is stopped, 64 is ×1.00, 127 is ×2.00. The direction stays as it is. |
+| CC 21 | Direction: 64 and up plays backwards, below 64 forwards |
+| CC 22, CC 23 | The loop's START and END, along the whole tape. Send both together to move the loop. |
+| CC 24, 25, 26, 27, 28 | WOW, FLUTTER, AGE, SAT, DAMAGE |
+| CC 74 | FILTER: 64 is OFF, lower a low-pass, higher a high-pass |
+| CC 80 | 64 and up plays the deck, below 64 pauses it, with MOTOR's glide |
+| CC 81 | 64 and up mutes it, below 64 brings it back |
+| CC 82 | 64 and up solos it, below 64 turns its solo off |
+| CC 83 | 64 and up sends it back to its loop's start |
+| CC 91, 93, 94, 95 | The sends: VERB, CHORUS, ECHO, FLANGER |
+
+### The shared channel
+
+| Message | What it sets |
+| --- | --- |
+| Pitch bend | Bends every deck |
+| CC 20, CC 21 | The speed and direction of all the decks together, while they're locked |
+| CC 80 | 64 and up plays every deck, below 64 pauses them, with MOTOR's glide |
+| CC 81 | 64 and up locks the decks, below 64 unlocks them |
+| CC 82 | 64 and up turns every mute and solo off |
+| CC 83 | 64 and up rewinds all |
+| CC 102, 103, 104, 105 | The echo's TIME, FDBK, TONE, WOBBLE |
+| CC 106, CC 107 | The reverb's SIZE, DAMP |
+| CC 108, CC 109 | The chorus's RATE, DEPTH |
+| CC 110, 111, 112 | The flanger's RATE, DEPTH, FDBK |
+
+- While the decks are locked, CC 20, 21, 80 and 83 and the pitch bend on any deck's channel move every deck, as that
+  deck's own buttons would.
+- CC 80 to 82 are on or off by value. If your controller's buttons can be set to toggle or momentary, use toggle.
+- A message sets the value outright. A dial you turn afterwards goes on from there, and the session keeps it.
+- Notes do nothing yet. Clearing everything, dubs, the library and USB PORT can't be reached by MIDI.
+
+---
+
+## 11. What flutter writes on the stick
 
 Your WAVs are never written. flutter reads them where they are and plays them straight from the stick.
 
@@ -444,7 +525,7 @@ your choice afterwards, but keep it in `TAPES`.
 
 ---
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 **The stick isn't found.** The FM-1 doesn't power its port: use a USB-C OTG charge splitter cable with a charger
 plugged into it, or a powered hub (part 2 has links). Check that USB PORT is on STICK. Some sticks don't answer at
@@ -462,6 +543,10 @@ written: it may be full or write-protected.
 
 **No sound.** Turn MASTER up. Check that the deck has a tape (not NO TAPE), that it's playing (an arrow under it,
 not a pause sign), that its speed isn't ×0, and that it isn't muted.
+
+**MIDI does nothing.** Look at MIDI MONITOR in the settings while the other machine sends (part 10). NOTHING YET means
+nothing arrives: try another TRS cable or adapter, as there are two ways of wiring them. "Not flutter's" means it's on
+another channel. If the message shows, check that MIDI IN is on EVERYTHING.
 
 **A cassette's edge flashes red, or the top line has a red mark.** A deck dropped out because the stick was slow
 for a moment. A WAV plays as it is on the stick, so a stereo or 24-bit one asks two or three times as much of the

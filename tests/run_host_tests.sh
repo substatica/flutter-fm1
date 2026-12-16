@@ -10,10 +10,11 @@
 #   sync      SEQ: the lock (three tapes on one transport: PRESET, PLAY, DRAG) and REWIND ALL, held
 #   session   the session saved by itself, put back as the stick comes in, saved as the port goes back, RESUME SESSION
 #             off (session.txt); then its newest file spoiled and a WAV gone (session2.txt); the image checked after each
+#   midi      MIDI from the TRS jack: Start, Stop, Continue, control and program changes, the settings' MIDI rows
 # Each on a FAT32 stick, then on an exFAT one (SUITE-exfat). Then the manual's screenshots, with "screens" (a FAT32
 # stick of demo loops; app/docs/img).
 #
-#   sh tests/run_host_tests.sh [--no-build] [--fat32 | --exfat] [SUITE ...]   (all six suites, on both, by default)
+#   sh tests/run_host_tests.sh [--no-build] [--fat32 | --exfat] [SUITE ...]   (all seven suites, on both, by default)
 #   sh tests/run_host_tests.sh [--no-build] screens
 #
 # Linux or WSL, with the host build's needs (fm1-base's README). The outputs (screens, logs, images) go in
@@ -35,7 +36,7 @@ while :; do
     esac
 done
 SUITES="$*"
-[ -n "$SUITES" ] || SUITES="drive library rack dub sync session"
+[ -n "$SUITES" ] || SUITES="drive library rack dub sync session midi"
 mkdir -p $OUT
 if [ $BUILD = 1 ]; then
     sh tools/build.sh --host > $OUT/host_build.log 2>&1 || { tail -40 $OUT/host_build.log; exit 1; }
@@ -101,6 +102,9 @@ for fs in $FSS; do
             run sync$X tests/host/sync.txt $OUT/sync$X.img
             c=$OUT/sync$X/shots
             cmp $c/solo-key.png $c/solo-drawn.png || { echo "sync$X: FAILED, SOLO's dials not the mutes"; failed=1; } ;;
+        midi)
+            $OUT/stick_img $MK masters $OUT/midi$X.img > /dev/null
+            run midi$X tests/host/midi.txt $OUT/midi$X.img ;;
         session)
             $OUT/stick_img $MK masters $OUT/session$X.img > /dev/null
             $OUT/stick_check $OUT/session$X.img > $OUT/session_fresh$X.txt
@@ -131,7 +135,7 @@ for fs in $FSS; do
             cp $OUT/screens/shots/*.png app/docs/img/
             echo "screens: $(ls $OUT/screens/shots | wc -l) in app/docs/img" ;;
         *)
-            echo "no suite $s (drive, library, rack, dub, sync, session, screens)"
+            echo "no suite $s (drive, library, rack, dub, sync, session, midi, screens)"
             exit 2 ;;
         esac
     done

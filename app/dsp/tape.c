@@ -824,7 +824,8 @@ void tp_load(tp_engine_t *e, uint32_t deck, const tp_tape_t *t, uint32_t pos)
     d->loaded = 0;
     TP_BARRIER();
     if (!t) {                                   /* (off: its motor stopped, which the render no longer sees to) */
-        d->speed = 0.0f;
+        d->speed = d->move_g = 0.0f;            /* (nor the step it glides from: the next tape on starts at rest) */
+        d->inc_last = 0;
         d->lk_on = 0;
         return;
     }
@@ -851,7 +852,7 @@ void tp_change(tp_engine_t *e, uint32_t deck, const tp_tape_t *t, int when, uint
     if (t && !d->loaded) {
         d->p.loop_start = loop_start;
         d->p.loop_end = loop_end;
-        tp_load(e, deck, t, 0);
+        tp_load(e, deck, t, loop_start);        /* (on its loop, not the tape's first sample) */
         return;
     }
     d->next_on = TP_CHANGE_BUSY;                /* (the render leaves it, and the loop's ends, alone meanwhile) */

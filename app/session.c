@@ -601,6 +601,6 @@ static void ses_tick(void)                      /* (main loop, each frame) being
         if (!ses.dirty_at)
             ses.dirty_at = now | 1u;
     }
-    if (now - ses.changed_at >= SES_REST_MS || now - ses.dirty_at >= SES_MOST_MS)
+    if (now - ses.changed_at >= SES_REST_MS || (int32_t)(now - ses.dirty_at) >= (int32_t)SES_MOST_MS)
         ses_begin();
 }

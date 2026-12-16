@@ -235,7 +235,8 @@ static void pv_tick(void)
             return;
         pv.reading = 0;
     }
-    if (!pv.on || (!pv.now && (!pv.rest || plat_ms() - pv.rest < PV_REST_MS)) || sl.state == SL_READING)
+    if (!pv.on || (!pv.now && (!pv.rest || (int32_t)(plat_ms() - pv.rest) < (int32_t)PV_REST_MS)) ||
+        sl.state == SL_READING)
         return;
     pv.now = 0;
     pv.rest = 0;

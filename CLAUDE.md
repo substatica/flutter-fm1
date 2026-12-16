@@ -14,7 +14,8 @@ Design: docs/DESIGN.md. Sources and licences: docs/SOURCES.md. Prior art: docs/I
   library (SAVE's page lists the stick from its top; chosen WAVs go on the rack, a file refused says why), `dub.c`,
   Make dub (a WAV copied onto a tape in `/TAPES`), `preview.c`, the library's preview (PLAY: a WAV heard from the
   stick, mixed in after the engine), `session.c`, the session (the rack, the decks and the settings kept in
-  `/SESSIONS` by itself, put back as the stick goes in), `drive.c`, the USB PORT row and the stick's test, and `wav.h` (WAVs read; the
+  `/SESSIONS` by itself, put back as the stick goes in), `midi.c`, MIDI in (Start, Stop and Continue;
+  control and program changes: the manual's part 10), `drive.c`, the USB PORT row and the stick's test, and `wav.h` (WAVs read; the
   tapes' format; the half-band). No tapes are built in: a developer's build has loops in the firmware only if
   `local/dev_loops.h` (`tools/make_loops.py`) is there.
 - `local/` (git-ignored): the user's own audio made into loops, and the debug logs `tools/flutter_log.py` reads.
@@ -25,7 +26,7 @@ Design: docs/DESIGN.md. Sources and licences: docs/SOURCES.md. Prior art: docs/I
   - `tape_test.c` runs the engine over `sim_drive.h`, a simulated USB stick with latency and write stalls.
   - `render.c` takes a WAV in and writes a WAV out, to hear the engine.
   - `host/`: the firmware's suites in the host simulator (`run_host_tests.sh`: drive, library, rack, dub, sync,
-    session, each on a FAT32 and an exFAT stick; `screens` makes the manual's screenshots), over stick images `stick_img.c` makes,
+    session, midi, each on a FAT32 and an exFAT stick; `screens` makes the manual's screenshots), over stick images `stick_img.c` makes,
     `stick_check.c` checking the dubs and the sessions after.
 - `app/docs/MANUAL.md` (the player's manual, its screenshots in `app/docs/img`) and `app/site/landing.md`: where
   fm1-base's site tool looks for them. `tools/make_site.sh X.Y` makes the site (release build, installer, manual)
@@ -53,7 +54,7 @@ Design: docs/DESIGN.md. Sources and licences: docs/SOURCES.md. Prior art: docs/I
   their own sectors.
   Masters (the library's files: any WAV outside `/TAPES`) are never written: recording onto one makes a dub in `/TAPES`.
 - Run `sh tests/run_tests.sh` (in WSL or Linux) after any engine change, and `sh tests/run_host_tests.sh` after a
-  change to the app's stick, library, dub or session code (and `screens` when the screen changes, for the manual). The JieLi toolchain is Linux x86-64 only:
+  change to the app's stick, library, dub, session or MIDI code (and `screens` when the screen changes, for the manual). The JieLi toolchain is Linux x86-64 only:
   build firmware in WSL or CI (`sh tools/build.sh`), and run a change in the host simulator (`--host`) before it
   goes on the device. fm1-base allows no inline asm in app code.
 - On the device, read what happened with `python tools/flutter_log.py` (the FM-1's USB serial port; `--cmd stat`,

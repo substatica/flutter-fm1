@@ -108,7 +108,8 @@ One tape is selected (orange), and the controls are its:
 - **GLO** opens the settings page; GLO again, or a page button, goes back (and saves the settings, which a power-off
   keeps). SELECT picks a setting (the page scrolls) and K1 changes it: the three live buttons, how hard DRAG and PUSH
   pull, the motor's glide (how long playing, pausing and speed changes take), PRESET's step (0.01 to 0.10), WAV
-  LOOPS, CHANGE TAPE, the accent colour (orange, amber, red, pink, violet, blue, cyan or green), USB PORT and RESUME SESSION.
+  LOOPS, CHANGE TAPE, the accent colour (orange, amber, red, pink, violet, blue, cyan or green), USB PORT, RESUME
+  SESSION and MIDI's (below).
   - **WAV LOOPS** (on at first): a tape starts on its WAV's own loop points, if the WAV has them (a `smpl` chunk,
     as samplers and loop editors write). Off, it starts on the whole tape. It acts as a WAV goes on the rack.
   - **CHANGE TAPE**: AT ONCE (the default), the TAPE dial changes the loop as the knob rests. AT LOOP, a playing
@@ -125,6 +126,11 @@ One tape is selected (orange), and the controls are its:
 - **The session is kept on the stick by itself:** the rack, each deck's tape, the loops' ends, every setting and the
   lock, a couple of seconds after the last change. Put the stick in again (USB PORT to STICK) and it's all back,
   paused. A WAV that's gone is left out, and the top line names it.
+- **MIDI** comes in on the TRS jack, with the stick in. Start, Stop and Continue play every tape from its loop's start,
+  pause them and play them on, at once. Tapes 1 to 4 are on channels 1 to 4 (control changes for the dials, program
+  changes for the rack's tapes, pitch bend for the speed), and channel 5 is for what they share. The settings have MIDI
+  IN (everything, start and stop alone, or off), MIDI CHANNELS, and MIDI MONITOR, which shows the last message. The
+  [manual](app/docs/MANUAL.md) has the tables. The tempo isn't followed yet.
 - **SAVE** opens the library (above); SAVE again goes back. **SHIFT + SAVE** clears everything: every deck emptied and
   stopped, the lock, mutes and solo off, every tape's settings and speed and every effect as they started, once SHIFT + SAVE again within 3 s confirms it.
 - **SEQ** locks the tapes together, as the reels of one machine (its light on, LOCK on the top line): each keeps its
@@ -161,11 +167,11 @@ The Amazon and AliExpress links are referral links: buying through them supports
   ```
 
 - Hear the engine: `build/tests/render IN.wav OUT.wav name=value ...` (see DESIGN §8).
-- The firmware in the host simulator (DESIGN §8.1): the stick, the library, the rack, Make dub, the lock and the session, over
+- The firmware in the host simulator (DESIGN §8.1): the stick, the library, the rack, Make dub, the lock, the session and MIDI, over
   stick images made for them; and the manual's screenshots:
 
   ```sh
-  sh tests/run_host_tests.sh                # drive, library, rack, dub, sync, session
+  sh tests/run_host_tests.sh                # drive, library, rack, dub, sync, session, midi
   sh tests/run_host_tests.sh screens        # app/docs/img, on a stick of demo loops
   ```
 - The firmware (Linux x86-64 or WSL, with JieLi's toolchain; see the script):

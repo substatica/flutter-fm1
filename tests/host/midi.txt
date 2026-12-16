@@ -1,0 +1,418 @@
+# (tests/run_host_tests.sh: STICKIMG is stick_img's masters stick)
+# MIDI in, from the TRS jack with the stick in. Three masters on decks 1 to 3 (Rain on its 2 s loop, Bass, Drone C at
+# 48 kHz). Start, Stop and Continue, at once whatever MOTOR says; then each deck's control changes (its channel: 1 to
+# 4) and the shared ones (channel 5), program changes, the pitch bend (not kept as the speed), the lock's transport
+# moved by any of them; a channel and controllers that are not flutter's; the settings' rows: START AND STOP alone,
+# another block of channels, OFF, and the monitor.
+wait 2700
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+turn K1 1
+wait 100
+usbh stick STICKIMG
+wait 500
+expect drive 1
+expect rack_stick 1
+tap SAVE
+wait 300
+expect lib_cur 0
+tap REC
+wait 400
+expect lib_rows 7
+turn SELECT 6
+wait 60
+tap REC
+wait 150
+turn SELECT -4
+wait 60
+tap REC
+wait 150
+turn SELECT 1
+wait 60
+tap REC
+wait 150
+expect rack 3
+expect deck1_tape 1
+expect deck2_tape 2
+expect deck3_tape 3
+tap SAVE
+wait 500
+expect lib_on 0
+# Start: all three from their loops' starts, at their speed at once
+expect midi_n 0
+midi TRS FA 00 00
+wait 120
+expect midi_n 1
+expect deck1_play 1
+expect deck2_play 1
+expect deck3_play 1
+expect deck1_speed 100
+expect deck3_speed 100
+expect deck1_ms >-1
+expect deck1_ms <121
+expect deck2_ms <121
+expect deck3_ms <121
+wait 700
+midi TRS FC 00 00
+wait 40
+expect deck1_play 0
+expect deck1_speed 0
+expect deck2_speed 0
+expect deck1_ms >600
+# Continue: on from there, not from the start
+midi TRS FB 00 00
+wait 40
+expect deck1_speed 100
+expect deck1_ms >600
+# Start again while they play: round to the start in one go, not stopped
+midi TRS FA 00 00
+wait 100
+expect deck1_speed 100
+expect deck1_ms <121
+expect deck3_ms <121
+expect midi_start_ms <100
+# (after it the motor is MOTOR's again: PLAY glides)
+wait 200
+tap PLAY
+wait 100
+expect deck1_play 0
+expect deck1_speed >20
+wait 800
+expect deck1_speed 0
+midi TRS FB 00 00
+wait 100
+expect deck1_speed 100
+# the clock is passed over (and not counted as a message)
+midi TRS F8 00 00
+midi TRS F8 00 00
+wait 60
+expect midi_clocks 2
+expect midi_n 5
+# a Stop right behind a Start: stopped
+midi TRS FA 00 00
+midi TRS FC 00 00
+wait 400
+expect deck1_play 0
+expect deck1_speed 0
+midi TRS FB 00 00
+wait 60
+
+# control changes: deck 2's, on channel 2 (deck 1 is the one selected, and stays as it is)
+midi TRS B1 07 7F
+midi TRS B1 0A 00
+midi TRS B1 01 40
+midi TRS B1 18 7F
+midi TRS B1 19 00
+midi TRS B1 1A 40
+midi TRS B1 1B 7F
+midi TRS B1 1C 0D
+midi TRS B1 4A 40
+midi TRS B1 5B 00
+midi TRS B1 5D 7F
+midi TRS B1 5E 40
+midi TRS B1 5F 20
+wait 100
+expect deck2_LEVEL 100
+expect deck2_PAN 0
+expect deck2_WOBBLE 50
+expect deck2_WOW 100
+expect deck2_FLUTTER 0
+expect deck2_AGE 50
+expect deck2_SAT 100
+expect deck2_DAMAGE 10
+expect deck2_FILTER 50
+expect deck2_VERB 0
+expect deck2_CHORUS 100
+expect deck2_ECHO 50
+expect deck2_FLANGER 25
+expect deck1_LEVEL 80
+expect deck1_PAN 50
+expect deck1_VERB 20
+midi TRS B1 0A 40
+midi TRS B1 4A 7F
+wait 60
+expect deck2_PAN 50
+expect deck2_FILTER 100
+midi TRS B1 4A 00
+midi TRS B1 0A 7F
+wait 60
+expect deck2_FILTER 0
+expect deck2_PAN 100
+# the speed and the way it goes: 0 keeps its way
+midi TRS B1 14 7F
+wait 600
+expect deck2_set 200
+expect deck2_speed 200
+midi TRS B1 15 7F
+wait 60
+expect deck2_set -200
+midi TRS B1 14 00
+wait 60
+expect deck2_set 0
+midi TRS B1 14 20
+wait 60
+expect deck2_set -50
+midi TRS B1 15 00
+midi TRS B1 14 40
+wait 1000
+expect deck2_set 100
+expect deck2_speed 100
+expect deck1_set 100
+# the pitch bend: two semitones, the set speed as it was
+midi TRS E1 7F 7F
+wait 300
+expect deck2_goal 1122
+expect deck2_set 100
+expect deck1_goal 1000
+midi TRS E1 00 00
+wait 60
+expect deck2_goal 891
+midi TRS E1 00 40
+wait 60
+expect deck2_goal 1000
+midi TRS E4 7F 7F
+wait 60
+expect deck1_goal 1122
+expect deck2_goal 1122
+midi TRS E4 00 40
+wait 60
+expect deck1_goal 1000
+# the switches: play, mute, solo, rewind
+midi TRS B1 50 00
+wait 800
+expect deck2_play 0
+expect deck1_play 1
+midi TRS B1 50 7F
+wait 60
+expect deck2_play 1
+midi TRS B2 51 7F
+wait 60
+expect deck3_mute 1
+midi TRS B2 51 00
+wait 60
+expect deck3_mute 0
+midi TRS B1 52 7F
+wait 60
+expect deck1_mute 1
+expect deck2_mute 0
+expect deck3_mute 1
+midi TRS B1 52 00
+wait 60
+expect deck1_mute 0
+expect deck3_mute 0
+midi TRS B0 51 7F
+midi TRS B4 52 7F
+wait 60
+expect deck1_mute 0
+wait 900
+midi TRS B0 53 7F
+wait 150
+expect deck1_ms <200
+# the loop: START at the middle of the tape, END at three quarters; never past each other
+midi TRS B1 16 00
+midi TRS B1 17 7F
+wait 100
+expect deck2_start 0
+midi TRS B1 16 40
+wait 200
+expect deck2_start >44100
+expect deck2_ms >-1
+expect deck2_ms <300
+midi TRS B1 17 00
+wait 60
+expect deck2_start >44100
+expect deck2_under 0
+# (both at once: the loop before START, then after END, both set)
+midi TRS B1 16 08
+midi TRS B1 17 10
+wait 300
+expect deck2_start <44100
+expect deck2_ms <400
+midi TRS B1 16 60
+midi TRS B1 17 70
+wait 300
+expect deck2_start >44100
+expect deck2_ms >-1
+expect deck2_under 0
+midi TRS B1 17 7F
+midi TRS B1 16 00
+wait 200
+expect deck2_start 0
+
+# program changes: deck 1 onto the rack's third, one not there, emptied, and back on (it waits for PLAY)
+midi TRS C0 02 00
+wait 300
+expect deck1_tape 3
+expect deck1_play 1
+midi TRS C0 28 00
+wait 200
+expect deck1_tape 3
+midi TRS C0 7F 00
+wait 300
+expect deck1_loaded 0
+midi TRS C0 00 00
+wait 300
+expect deck1_loaded 1
+expect deck1_tape 1
+expect deck1_play 0
+# (on its WAV's own loop's start, as the first one on an empty deck is)
+expect deck1_ms 0
+
+# the shared channel: the effects' own
+midi TRS B4 66 00
+midi TRS B4 67 7F
+midi TRS B4 68 00
+midi TRS B4 69 7F
+midi TRS B4 6A 40
+midi TRS B4 6B 7F
+midi TRS B4 6C 00
+midi TRS B4 6D 7F
+midi TRS B4 6E 40
+midi TRS B4 6F 00
+midi TRS B4 70 7F
+wait 100
+expect echo_time 20
+expect fx_FDBK 105
+expect fx_TONE 0
+expect fx_WOBBLE 100
+expect fx_SIZE 50
+expect fx_DAMP 100
+expect fx_CRATE 0
+expect fx_CDEPTH 100
+expect fx_FRATE 50
+expect fx_FDEPTH 0
+expect fx_FFDBK 100
+midi TRS B4 66 7F
+midi TRS B4 67 20
+wait 60
+expect echo_time >600
+# (unlocked, the shared speed does nothing)
+midi TRS B4 14 00
+wait 60
+expect deck2_set 100
+midi TRS B4 50 7F
+wait 800
+expect deck1_play 1
+expect deck3_play 1
+# locked: the transport's speed, way, bend and play, from the shared channel or a deck's
+midi TRS B1 14 20
+wait 600
+midi TRS B4 51 7F
+wait 400
+expect lock 1
+expect lk_play 1
+midi TRS B4 14 7F
+wait 1000
+expect lk_speed 200
+expect deck1_speed 200
+expect deck2_speed 100
+midi TRS B4 14 40
+midi TRS B0 15 7F
+wait 1500
+expect lk_speed -100
+expect deck2_speed -50
+midi TRS B4 15 00
+wait 1500
+expect deck1_speed 100
+midi TRS E0 7F 7F
+wait 300
+expect deck1_speed 112
+expect deck2_speed 56
+expect lk_speed 100
+midi TRS E0 00 40
+wait 300
+expect deck1_speed 100
+midi TRS FC 00 00
+wait 60
+expect lk_play 0
+expect deck1_speed 0
+expect deck3_speed 0
+midi TRS FA 00 00
+wait 120
+expect lk_play 1
+expect deck1_speed 100
+expect deck2_speed 50
+expect deck1_ms <121
+expect deck1_held 1
+expect deck2_held 1
+midi TRS B2 50 00
+wait 900
+expect lk_play 0
+expect deck1_play 0
+midi TRS B4 51 00
+wait 60
+expect lock 0
+
+# not flutter's: another channel, the controllers sequencers send on a stop
+midi TRS B7 07 00
+midi TRS B0 79 00
+midi TRS B0 7B 00
+midi TRS 90 3C 64
+wait 100
+expect deck1_LEVEL 80
+expect deck1_set 100
+expect midi_last 9452644
+# the settings: MIDI IN, the channels, the monitor (their rows after RESUME SESSION)
+tap GLO
+wait 200
+turn SELECT 4
+wait 200
+shot midi-note.png
+midi TRS B7 07 00
+wait 200
+shot midi-other.png
+midi TRS B0 4A 40
+wait 200
+shot midi-cc.png
+# channels 3 to 7: channel 3 is deck 1, channel 1 nobody's
+turn SELECT -1
+wait 60
+turn K1 2
+wait 60
+midi TRS B2 07 00
+midi TRS B0 07 7F
+wait 100
+expect deck1_LEVEL 0
+expect deck3_LEVEL 80
+shot midi-channels.png
+# START AND STOP alone: the transport, no controls; then OFF: nothing
+turn SELECT -1
+wait 60
+turn K1 -1
+wait 60
+midi TRS B2 07 7F
+midi TRS FB 00 00
+wait 100
+expect deck1_LEVEL 0
+expect deck1_play 1
+turn K1 -1
+wait 60
+midi TRS FC 00 00
+wait 100
+expect deck1_play 1
+# the channels and all of it on again; saved as the page closes
+turn K1 2
+wait 60
+tap GLO
+wait 300
+midi TRS B2 07 7F
+wait 100
+expect deck1_LEVEL 100
+# a long run of one controller (a dial swept): the last value, the decks with no dropout
+midi TRS B2 14 10
+midi TRS B2 14 18
+midi TRS B2 14 20
+midi TRS B2 14 28
+midi TRS B2 14 30
+midi TRS B2 14 38
+midi TRS B2 14 40
+wait 1500
+expect deck1_set 100
+expect deck1_speed 100
+expect deck1_under 0
+expect deck2_under 0
+expect deck3_under 0
+expect io_errors 0
+expect sk_ramp_bad 0

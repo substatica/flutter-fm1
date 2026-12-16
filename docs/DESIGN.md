@@ -698,7 +698,7 @@ same RAM, 53 KiB free, the image 198 KB. With the preview: 16.6 KiB more (the ri
 the spare, the image 200 KB. With exFAT: 0.7 KiB more RAM, 35.7 KiB free past the spare, the image 205 KB. With
 SEQ's lock and REWIND ALL (the engine's lock state, a few words a deck): 192 B more, 35.5 KiB free past the spare,
 the image 210 KB. With the session: 12 KiB more in the pool and 0.8 of RAM, 22.7 KiB free past the spare, the image
-218 KB.
+218 KB. With MIDI: 0.4 KiB more, 22.3 KiB free past the spare, the image 223 KB.
 
 **The flash build, measured:** 365 KiB of the packed budget's 464 (RAM code 5 KiB, RAM 48, pool 312), 91 KiB free
 past the 8 KiB kept spare; the image 867 KB of the 881 KB slot (`app_end` 0xDC000, §9), 701 KiB of it eight loops.
@@ -930,6 +930,25 @@ selected and the controls are its:
   - **Under the cassettes:** the page's set of four, each a name, a value and a bar, and the sets' ticks on the
     right. A message too long for the top line hides the pages' names while it shows.
 
+**MIDI in** (`app/midi.c`; built 2026-12-16; the manual's part 10 has the tables). The FM-1 has a TRS MIDI IN jack and
+no output, so flutter follows. USB MIDI needs the port that the stick is on.
+- **Start, Stop and Continue** act at once: the motor takes 2.5 ms a speed unit for 60 ms (`MIDI_MOTOR`), so a block of
+  the render glides its speed and its level and nothing clicks. A Start rewinds every tape (`tp_rewind`), and the
+  paused ones wait till the pages at all their loops' starts are read, so each starts on its first sample, together.
+  They are taken between the screen's strips too (`app_blit_gap`), not only once a frame.
+- **Channels:** a block of five (MIDI CHANNELS, its first 1 to 12), one a tape and one for what the four share.
+  Standard controller numbers where there are any (1, 7, 10, 74, 91, 93 to 95), undefined ones for the rest.
+- **Values are set outright**, onto the same state as the dials, so the screen, the session and the dials agree.
+  Locked, a tape's speed, direction, play, rewind and bend are the transport's, as its buttons are.
+- **The pitch bend** multiplies the speed at `apply`, apart from `st.speed`, so it is never saved.
+- **A loop's points** can jump anywhere on the tape, where a dial moves them a step. They are set 20 ms after the first
+  one comes (a START and an END sent together are set together), and the head goes there by a change of the tape for
+  itself (`tp_change`), the old loop playing on till the new one's pages are read.
+- **Left out on purpose:** clearing everything, dubs, the library, the port, and controllers 120 to 127 (some sequencers
+  send reset and all notes off on every stop).
+- **Next:** notes on a tape's channel (the live buttons, then the tape played at pitch), then the clock: speeds and the
+  echo's time to the tempo, and Song Position Pointer (a newer fm1-base than the one pinned passes it on).
+
 **Plans for later builds** (draft):
 
 - **More pages, on the other buttons:** LOOP (LENGTH, START, FADE); the tape's other settings (WEAR, MOTOR);
@@ -1041,14 +1060,15 @@ TEST: 95), **rack** (`rack_full.py`: 71 masters in folders, the rack filled to 6
 decks: 73), **dub** (Make dub at each speed, stopped, pulled out: 84; then `tests/host/stick_check.c` reads the
 image back: every dub against its master's ramp halved in doubles, every cluster in one file, the masters
 untouched), **sync** (SEQ's lock on three masters, one paused and one at ×0.50: the transport turned, stopped and
-started, DRAGged, REWIND ALL, unlocked; SHIFT + SAVE, SOLO: 163) and **session** (saved by itself, put back, saved as the port goes back,
+started, DRAGged, REWIND ALL, unlocked; SHIFT + SAVE, SOLO: 163), **session** (saved by itself, put back, saved as the port goes back,
 RESUME SESSION off: 69; then its newest file spoiled and a WAV deleted, the one before put back without it: 21;
-`stick_check` reads both files back after each: one piece, the sum right). Each runs on a FAT32 image, then on an exFAT one
+`stick_check` reads both files back after each: one piece, the sum right) and **midi** (from the
+jack with the stick in: the transport, every control, program changes, the bend, the lock, the settings' rows: 161). Each runs on a FAT32 image, then on an exFAT one
 (`stick_img --exfat`: `drive-exfat` and so on), where `stick_check` counts the clusters in use in the allocation
 bitmap, as a file in one piece has no chain in the FAT.
 A suite passes when every `expect` in it says ok. `sh tests/run_host_tests.sh screens` makes the manual's screenshots
 (`app/docs/img`) on a stick of demo loops made from sines and noise (`stick_img demo`), so no one's own audio is in
-them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
+them; `tests/host/png_pack.py` deflates them (~150 KB for the nineteen).
 
 ### 8.2 The debug log
 
@@ -1170,6 +1190,12 @@ them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
     images too, all passing: masters in one piece and in many, 71 in folders, six dubs made (each in one piece, the
     clusters in use 2,275 in files and folders and 2,275 in the bitmap, none shared). Still to do: an exFAT stick
     on the device.
+  - **MIDI in (2026-12-16):** the transport, then control and program changes (§6), asked for to play along with other
+    machines. Writing its suite found three older faults. A tape with loop points of its own, put on an empty deck,
+    started part-way into its loop (`tp_change` loaded it at sample 0). A deck emptied while it played kept its last
+    step, so the next tape moved 3 ms before it was played. The session's and the preview's waits ended at once when
+    they began on an even millisecond (`plat_ms() | 1u` is then a millisecond ahead). In the simulator; the jack itself
+    is still to be tried on the device.
 - **M3, four decks:** the character pages, the effects, the mixer. RAM code if the render stalls.
 - **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT. **The session on the stick: built (2026-12-16, §3), in the simulator**; sessions with names later.
 - **M5, release:**

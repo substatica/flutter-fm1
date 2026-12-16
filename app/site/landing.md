@@ -4,7 +4,7 @@ flutter is an experimental tape machine for the M-VAVE FM-1. Four tape decks pla
 stick, each at its own speed and length, so they drift against each other, as Eno's tape loops did. Each deck has a
 motor you can drag, push, stop and reverse, tape character (wow, flutter, age, saturation and damage), and sends to a
 tape echo, a reverb, a chorus and a flanger. Choose your WAVs in its library, put any of them on any deck, and make
-dubs of them at 15, 7½ or 3¾ ips. Your files are only read, never changed. Recording onto the loops comes next.
+dubs of them at 15, 7½ or 3¾ ips. A sequencer can start and stop it over MIDI. Your files are only read, never changed. Recording onto the loops comes next.
 
 ![Four decks playing: PAD, BELLS, BEAT 90 and DRONE as cassettes at their own speeds, the dials of the HOME page under them](manual/img/screen-playing.png "flutter on the FM-1's screen")
 

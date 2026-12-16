@@ -200,6 +200,11 @@ wait 200
 turn SELECT -20
 wait 200
 shot screen-settings.png
+turn SELECT 20
+wait 60
+midi TRS B0 4A 40
+wait 200
+shot screen-midi.png
 tap GLO
 wait 200
 tap SAVE
