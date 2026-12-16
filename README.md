@@ -136,8 +136,10 @@ B3, F4, B4, F5 and F♯5 aren't used yet.
 
 ## Hardware
 
-- **A USB thumb drive** formatted FAT32 or exFAT, as they come (not NTFS or a Mac's own formats). An external hard
-  drive or SSD should work too if it's formatted the same way, up to 2 TB, but none has been tried on an FM-1 yet.
+- **A USB thumb drive** formatted FAT32 or exFAT, as they come (not NTFS or a Mac's own formats):
+  [Amazon](https://referrals.substatica.com/?sku=usb-thumb-drive),
+  [AliExpress](https://referrals.substatica.com/?sku=ali-express-usb-thumb-drive). An external hard drive or SSD
+  should work too if it's formatted the same way, up to 2 TB, but none has been tried on an FM-1 yet.
 - **A way to power it. The FM-1 does not power its USB port**, so a drive plugged straight in isn't found. Use one of
   these:
   - **A USB-C OTG charge splitter cable** (a Y cable with a charging input), with a charger plugged into it:

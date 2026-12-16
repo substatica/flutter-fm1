@@ -13,9 +13,12 @@ installer can put M-VAVE's own firmware back.
 
 ## What you need
 
-You need a USB thumb drive, formatted FAT32 or exFAT, with your loops on it as WAV files. You also need a way to power
-it. **The FM-1 doesn't power its USB port**, so a drive plugged straight into it isn't found. Connect the drive through
-one of these:
+You need **a USB thumb drive**, formatted FAT32 or exFAT, with your loops on it as WAV files:
+[Amazon](https://referrals.substatica.com/?sku=usb-thumb-drive),
+[AliExpress](https://referrals.substatica.com/?sku=ali-express-usb-thumb-drive).
+
+You also need a way to power it. **The FM-1 doesn't power its USB port**, so a drive plugged straight into it isn't
+found. Connect the drive through one of these:
 
 - **A USB-C OTG charge splitter cable**, with a charger plugged into its charging input: [Amazon](https://referrals.substatica.com/?sku=usb-charge-splitter),
   [AliExpress](https://referrals.substatica.com/?sku=ali-express-usb-charge-splitter).

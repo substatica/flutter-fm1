@@ -51,7 +51,9 @@ You need three things: a USB stick, a way to power it, and your loops on it as W
 ### A USB stick
 
 Any USB stick (thumb drive) formatted FAT32 or exFAT, as sticks come. NTFS and a Mac's own formats (APFS, Mac OS
-Extended) don't work: format the stick FAT32 or exFAT on a computer first.
+Extended) don't work: format the stick FAT32 or exFAT on a computer first. You can buy one from
+[Amazon](https://referrals.substatica.com/?sku=usb-thumb-drive) or
+[AliExpress](https://referrals.substatica.com/?sku=ali-express-usb-thumb-drive).
 
 An external hard drive or SSD should work in place of a stick, if it's formatted FAT32 or exFAT and is no bigger than
 2 TB, but none has been tried on an FM-1 yet. It needs more power than a stick, so use a powered hub, or a drive with
@@ -70,8 +72,8 @@ through one of these:
   Not every hub works: some power only their own ports, and the FM-1 doesn't find those. Use one hub, not one behind
   another.
 
-The links are referral links: buying through them supports flutter. You don't need either to install flutter or update
-it: for that, connect the FM-1 straight to the computer.
+The links to Amazon and AliExpress are referral links: buying through them supports flutter. You don't need a stick,
+a cable or a hub to install flutter or update it: for that, connect the FM-1 straight to the computer.
 
 ### Your loops
 
