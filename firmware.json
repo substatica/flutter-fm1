@@ -5,7 +5,7 @@
   "author": "substatica",
   "license": "GPL-3.0-only",
   "tagline": "Experimental Tape Machine",
-  "description": "Beta. An Experimental Tape Machine: four tape decks playing loops from WAV files on a USB stick, each at its own speed and length, so they drift against each other. Each deck has a motor to drag, push, stop and reverse, tape character (wow, flutter, age, saturation, damage) and sends to a tape echo, a reverb, a chorus and a flanger. Choose your WAVs in its library, any of them on any deck, and make dubs of them at 15, 7.5 or 3.75 ips. Recording onto the loops comes next. Needs a FAT32 or exFAT USB stick on a powered OTG cable.",
+  "description": "Beta. An Experimental Tape Machine: four tape decks playing loops from WAV files on a USB stick, each at its own speed and length, so they drift against each other. Each deck has a motor to drag, push, stop and reverse, tape character (wow, flutter, age, saturation, damage) and sends to a tape echo, a reverb, a chorus and a flanger. Choose your WAVs in its library, any of them on any deck, and make dubs of them at 15, 7.5 or 3.75 ips. Start, stop and play it over MIDI. Recording onto the loops comes next. Needs a FAT32 or exFAT USB stick on a powered OTG cable.",
   "tags": ["sampler", "ambient", "experimental"],
   "install": "https://substatica.github.io/flutter-fm1/install/",
   "site": "https://substatica.github.io/flutter-fm1/",
