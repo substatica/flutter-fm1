@@ -1,0 +1,32 @@
+--- a/tools/make_site.py
++++ b/tools/make_site.py
+@@ -3,13 +3,14 @@
+ # Copyright (C) 2026 Charles Vestal (from fm1-ctl and fm1-fomni)
+ # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments (product_of, strip_module: Felucca's)
+ # Changes for flutter (MPL-2.0, as the file), marked "(flutter)": --no-emu, a site with no emulator (no emu/, and no
+-# Emulator link in the pages' header)
++# Emulator link in the pages' header); APP_DIR/site/install.html, the firmware's own words on the installer's page
+ """Make a firmware's site (GitHub Pages) from its app directory and a release package:
+ 
+   index.html                  the front page (APP_DIR/site/landing.md, with {{VERSION}} and {{PKG}} filled in; its
+                               images from APP_DIR/site/img)
+   install/index.html          the web installer (web/installer.html, with fm1ports.js, fm1pkg.js, fm1ota.js and the
+-                              package's metadata inlined; Chrome or Edge, Web MIDI)
++                              package's metadata inlined; Chrome or Edge, Web MIDI); the firmware's own words under
++                              its first lines, if there is APP_DIR/site/install.html (flutter)
+   manual/index.html, img/     the manual (APP_DIR/docs/MANUAL.md, its images from APP_DIR/docs/img), if there is one
+   emu/                        the firmware in the browser (APP_DIR/build/emu: tools/build.py APP_DIR --web); not with
+                               --no-emu (flutter)
+@@ -178,6 +179,12 @@
+     for mark in ("/*LIB*/", "/*META*/"):
+         if html.count(mark) != 1:
+             raise SystemExit(f"web/installer.html must contain {mark} once")
++    note = app / "site" / "install.html"           # (flutter) the firmware's own words, under the warning
++    if note.exists():
++        warn = '<p data-t="warn">Do not unplug the USB cable while writing.</p>\n'
++        if html.count(warn) != 1:
++            raise SystemExit("web/installer.html must contain the warning line once (site/install.html goes after it)")
++        html = html.replace(warn, warn + note.read_text(encoding="utf-8"))
+     repo = conf.get("repo", "")
+     credits = conf.get("credits", "")
+     for key, val in (("RES", conf.get("resources_what", "{{NAME}}'s data")),   # (fm1.toml: what the resource

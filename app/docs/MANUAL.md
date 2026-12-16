@@ -46,18 +46,42 @@ Troubleshooting.
 
 ## 2. What you need
 
-- **A USB stick**, formatted FAT32 or exFAT, as sticks come. NTFS and a Mac's own formats (APFS, Mac OS Extended)
-  don't work: format the stick FAT32 or exFAT on a computer first.
-- **A USB-C OTG Y cable with a charging input, and a charger plugged into it.** The FM-1 doesn't power its USB
-  port, so a stick plugged straight in gets no power and isn't found. A powered USB hub may work instead, but not
-  every hub does.
-- **Your loops**, as WAV files anywhere on the stick: at its top, or in folders.
-  - 16-bit or 24-bit PCM, mono or stereo, at any rate from 8 kHz to 192 kHz. A stereo file plays in mono.
-  - MP3 files don't play, and neither does MP3 inside a WAV file, which some sample packs use. Convert those to
-    16-bit PCM WAV first. If you pick one, the library tells you what's wrong with it.
-  - A loop point saved in the WAV (a `smpl` chunk, which samplers and loop editors write) is used: the tape starts
-    on it.
-  - A file plays for up to about 100 minutes at 44.1 kHz. Past that, only its start is used.
+You need three things: a USB stick, a way to power it, and your loops on it as WAV files.
+
+### A USB stick
+
+Any USB stick (thumb drive) formatted FAT32 or exFAT, as sticks come. NTFS and a Mac's own formats (APFS, Mac OS
+Extended) don't work: format the stick FAT32 or exFAT on a computer first.
+
+An external hard drive or SSD should work in place of a stick, if it's formatted FAT32 or exFAT and is no bigger than
+2 TB, but none has been tried on an FM-1 yet. It needs more power than a stick, so use a powered hub, or a drive with
+a supply of its own.
+
+### Power for the stick
+
+**The FM-1 doesn't power its USB port**, so a stick plugged straight into it gets no power and isn't found. Connect it
+through one of these:
+
+- **A USB-C OTG charge splitter cable**, a Y cable with a charging input. You can buy one from
+  [Amazon](https://referrals.substatica.com/?sku=usb-charge-splitter) or
+  [AliExpress](https://referrals.substatica.com/?sku=ali-express-usb-charge-splitter). Plug its USB-C plug into the
+  FM-1, the stick into its USB socket, and a USB charger into its charging input.
+- **A USB hub with its own power supply.** Plug in the hub's supply, the stick into the hub, and the hub into the FM-1.
+  Not every hub works: some power only their own ports, and the FM-1 doesn't find those. Use one hub, not one behind
+  another.
+
+The links are referral links: buying through them supports flutter. You don't need either to install flutter or update
+it: for that, connect the FM-1 straight to the computer.
+
+### Your loops
+
+Put your loops on the stick as WAV files, at its top or in folders.
+
+- They can be 16-bit or 24-bit PCM, mono or stereo, at any rate from 8 kHz to 192 kHz. A stereo file plays in mono.
+- MP3 files don't play, and neither does MP3 inside a WAV file, which some sample packs use. Convert those to 16-bit
+  PCM WAV first. If you pick one, the library tells you what's wrong with it.
+- A loop point saved in the WAV (a `smpl` chunk, which samplers and loop editors write) is used: the tape starts on it.
+- A file plays for up to about 100 minutes at 44.1 kHz. Past that, only its start is used.
 
 ---
 
@@ -68,7 +92,7 @@ see four empty decks, each saying NO TAPE.
 
 ![Four empty cassettes, each saying NO TAPE, with TAPE -, LEVEL 80, SPEED 1.00 and WOBBLE 0 under them](img/screen-empty.png "Four empty decks")
 
-1. Plug the stick in through the powered cable.
+1. Plug the stick in through the charge splitter cable, its charger connected, or the powered hub.
 2. Press **GLO** for the settings. Turn **SELECT** down to USB PORT, and turn **K1** to STICK. Once the stick is
    found, the row says "SAVE opens the library". Press GLO again to go back to the decks.
 3. Press **SAVE** to open the library. Turn **SELECT** to a WAV and press **REC** to put it on the rack. Do this
@@ -420,10 +444,10 @@ your choice afterwards, but keep it in `TAPES`.
 
 ## 11. Troubleshooting
 
-**The stick isn't found.** The FM-1 doesn't power its port: use an OTG Y cable with a charger plugged into it, or a
-powered hub. Check that USB PORT is on STICK. Some sticks don't answer at first, and flutter tries again by itself;
-if the row still says it's looking, pull the stick out and put it back. If it says the stick has no FAT file system,
-it's formatted NTFS or for a Mac: format it FAT32 or exFAT on a computer.
+**The stick isn't found.** The FM-1 doesn't power its port: use a USB-C OTG charge splitter cable with a charger
+plugged into it, or a powered hub (part 2 has links). Check that USB PORT is on STICK. Some sticks don't answer at
+first, and flutter tries again by itself; if the row still says it's looking, pull the stick out and put it back. If
+it says the stick has no FAT file system, it's formatted NTFS or for a Mac: format it FAT32 or exFAT on a computer.
 
 **The library says NO WAVS ON THE STICK.** Put your WAVs on it on a computer, at its top or in folders.
 

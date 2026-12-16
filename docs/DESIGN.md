@@ -1182,7 +1182,8 @@ them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
   - The site without the emulator. **Made (2026-12-15):** `tools/make_site.sh X.Y [OUT]` builds the release and
     the site, with `--no-emu` (`patches/fm1-base/0003-site-without-emu.patch`: no `emu/`, no Emulator link; the
     pages' header shown for a title of the firmware's name in any case, as flutter's "flutter" is FLUTTER in
-    fm1.toml): the front page, the web installer, the manual and the download. On the repository's `gh-pages` branch.
+    fm1.toml): the front page, the web installer, the manual and the download. On the repository's `gh-pages` branch. The installer's page also has flutter's own
+    words on powering a USB drive (`app/site/install.html`, put there by `0004-site-install-words.patch`).
   - The browser emulator, with a RAM-backed drive.
   - Release. **0.1-beta, the first (2026-12-16):** the repository public, the package on its releases page, the site.
 - **Later:** a computer's audio as a source (with the SD card, D5); a voice on the keys (D5); a hub with a stick

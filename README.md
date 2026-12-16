@@ -13,7 +13,10 @@ as it is). Recording comes later ([milestones](docs/DESIGN.md#9-milestones)).
 Open the [install page](https://substatica.github.io/flutter-fm1/install/) in Chrome or Edge, with the FM-1 connected
 by USB, and press Install. The same page puts M-VAVE's own firmware back. You install it at your own risk. The
 packages are on the [releases page](https://github.com/substatica/flutter-fm1/releases), and the
-[manual](https://substatica.github.io/flutter-fm1/manual/) has what you need and how to play it.
+[manual](https://substatica.github.io/flutter-fm1/manual/) has how to play it.
+
+**To play loops from a USB drive you also need a USB-C OTG charge splitter cable or a powered USB hub**, as the FM-1
+doesn't power its USB port: see [Hardware](#hardware).
 
 ## The idea
 
@@ -133,9 +136,17 @@ B3, F4, B4, F5 and F♯5 aren't used yet.
 
 ## Hardware
 
-- A USB stick formatted FAT32 or exFAT, as sticks come (not NTFS or a Mac's own formats).
-- **A USB-C OTG Y cable with a charging input, with a charger plugged in. The FM-1 does not power its USB port**,
-  so a stick plugged straight in gets no power. A powered USB hub may work too, but not every hub does.
+- **A USB thumb drive** formatted FAT32 or exFAT, as they come (not NTFS or a Mac's own formats). An external hard
+  drive or SSD should work too if it's formatted the same way, up to 2 TB, but none has been tried on an FM-1 yet.
+- **A way to power it. The FM-1 does not power its USB port**, so a drive plugged straight in isn't found. Use one of
+  these:
+  - **A USB-C OTG charge splitter cable** (a Y cable with a charging input), with a charger plugged into it:
+    [Amazon](https://referrals.substatica.com/?sku=usb-charge-splitter),
+    [AliExpress](https://referrals.substatica.com/?sku=ali-express-usb-charge-splitter).
+  - **A USB hub with its own power supply.** Not every hub works: some power only their own ports, and the FM-1
+    doesn't find those.
+
+The Amazon and AliExpress links are referral links: buying through them supports flutter.
 
 ## For developers
 

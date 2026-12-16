@@ -11,9 +11,22 @@ dubs of them at 15, 7½ or 3¾ ips. Your files are only read, never changed. Rec
 This is version {{VERSION}}, a beta: expect changes and rough edges. You install it at your own risk, and the
 installer can put M-VAVE's own firmware back.
 
+## What you need
+
+You need a USB thumb drive, formatted FAT32 or exFAT, with your loops on it as WAV files. You also need a way to power
+it. **The FM-1 doesn't power its USB port**, so a drive plugged straight into it isn't found. Connect the drive through
+one of these:
+
+- **A USB-C OTG charge splitter cable**, with a charger plugged into its charging input: [Amazon](https://referrals.substatica.com/?sku=usb-charge-splitter),
+  [AliExpress](https://referrals.substatica.com/?sku=ali-express-usb-charge-splitter).
+- **A USB hub with its own power supply.** Not every hub works.
+
+The Amazon and AliExpress links are referral links: buying through them supports flutter.
+
+## Get it
+
 - [Install](install/) it from Chrome or Edge, with the FM-1 connected by USB.
-- The [Manual](manual/) explains what you need (a FAT32 or exFAT USB stick, and a USB-C OTG Y cable with a charger
-  plugged into it, as the FM-1 doesn't power its port), the library, the decks, the pages and the keys.
+- The [Manual](manual/) explains how to set it up, the library, the decks, the pages and the keys.
 - [Download {{PKG}}](firmware/{{PKG}}) to use the command-line installer: `python3 tools/fm1_install.py {{PKG}}`.
 - The [Source](https://github.com/substatica/flutter-fm1) is under GPL-3.0. It's built on fm1-base and felucca-bsp,
   which come from Felucca by Leo Kuroshita, Hügelton Instruments, and its reverb is Mutable Instruments Clouds'
