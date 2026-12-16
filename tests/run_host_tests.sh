@@ -8,10 +8,12 @@
 #   dub       Make dub at each speed, stopped, the stick pulled out; then the image checked by tests/host/stick_check.c
 #             (every dub against its master, no cluster shared or lost, the masters untouched)
 #   sync      SEQ: the lock (three tapes on one transport: PRESET, PLAY, DRAG) and REWIND ALL, held
+#   session   the session saved by itself, put back as the stick comes in, saved as the port goes back, RESUME SESSION
+#             off (session.txt); then its newest file spoiled and a WAV gone (session2.txt); the image checked after each
 # Each on a FAT32 stick, then on an exFAT one (SUITE-exfat). Then the manual's screenshots, with "screens" (a FAT32
 # stick of demo loops; app/docs/img).
 #
-#   sh tests/run_host_tests.sh [--no-build] [--fat32 | --exfat] [SUITE ...]   (all five suites, on both, by default)
+#   sh tests/run_host_tests.sh [--no-build] [--fat32 | --exfat] [SUITE ...]   (all six suites, on both, by default)
 #   sh tests/run_host_tests.sh [--no-build] screens
 #
 # Linux or WSL, with the host build's needs (fm1-base's README). The outputs (screens, logs, images) go in
@@ -33,7 +35,7 @@ while :; do
     esac
 done
 SUITES="$*"
-[ -n "$SUITES" ] || SUITES="drive library rack dub sync"
+[ -n "$SUITES" ] || SUITES="drive library rack dub sync session"
 mkdir -p $OUT
 if [ $BUILD = 1 ]; then
     sh tools/build.sh --host > $OUT/host_build.log 2>&1 || { tail -40 $OUT/host_build.log; exit 1; }
@@ -96,7 +98,30 @@ for fs in $FSS; do
             fi ;;
         sync)
             $OUT/stick_img $MK masters $OUT/sync$X.img > /dev/null
-            run sync$X tests/host/sync.txt $OUT/sync$X.img ;;
+            run sync$X tests/host/sync.txt $OUT/sync$X.img
+            c=$OUT/sync$X/shots
+            cmp $c/solo-key.png $c/solo-drawn.png || { echo "sync$X: FAILED, SOLO's dials not the mutes"; failed=1; } ;;
+        session)
+            $OUT/stick_img $MK masters $OUT/session$X.img > /dev/null
+            $OUT/stick_check $OUT/session$X.img > $OUT/session_fresh$X.txt
+            for n in "" 2; do
+                if [ -n "$n" ]; then
+                    cp $OUT/session$X.img $OUT/session2$X.img
+                    $OUT/stick_img spoil $OUT/session2$X.img /LOOPS/Bass.wav > /dev/null
+                    grep -v '/LOOPS/Bass.wav' $OUT/session_fresh$X.txt > $OUT/session2_fresh$X.txt
+                fi
+                run session$n$X tests/host/session$n.txt $OUT/session$n$X.img
+                c=$OUT/session$n$X
+                if $OUT/stick_check $OUT/session$n$X.img > $c/check.txt && [ "$(grep -c '^good' $c/check.txt)" = 2 ] &&
+                    grep '^file' $OUT/session${n}_fresh$X.txt > $c/files0.txt && grep '^file' $c/check.txt > $c/files1.txt &&
+                    cmp -s $c/files0.txt $c/files1.txt; then
+                    echo "session$n$X: the image after: both sessions good, $(wc -l < $c/files1.txt) other files untouched"
+                else
+                    echo "session$n$X: the image after: FAILED (stick_check's: $c/check.txt)"
+                    grep -E 'BAD' $c/check.txt | head -20
+                    failed=1
+                fi
+            done ;;
         screens)
             [ $fs = fat32 ] || continue                 # (the manual's: once)
             $OUT/stick_img demo $OUT/demo.img > /dev/null
@@ -106,7 +131,7 @@ for fs in $FSS; do
             cp $OUT/screens/shots/*.png app/docs/img/
             echo "screens: $(ls $OUT/screens/shots | wc -l) in app/docs/img" ;;
         *)
-            echo "no suite $s (drive, library, rack, dub, sync, screens)"
+            echo "no suite $s (drive, library, rack, dub, sync, session, screens)"
             exit 2 ;;
         esac
     done

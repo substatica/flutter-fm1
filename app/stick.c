@@ -11,8 +11,8 @@
  * tape's pages through sk_start and sk_poll, never through FatFs: a page's frames are read off the stick in one piece
  * or a few (the sectors under them, into sk_stage, begun and polled: plat_drive_begin), and made into the engine's
  * mono int16 as they come (wav.h: two channels mixed, 24 bits cut to 16; past the tape's end, silence). A dub being
- * made reads its master the same way (SK_SRC, its map dub.c's) and writes its own pages (sk_write); nothing else is
- * written. The engine's drive has the tape with id i at sectors (RACK_MAX + 1 + i) * FL_LBA_GAP on (past the flash's
+ * made reads its master the same way (SK_SRC, its map dub.c's) and writes its own pages (sk_write), as the session
+ * does its file's (session.c); nothing else is written. Each tape's path is kept (sk_paths), for the session. The engine's drive has the tape with id i at sectors (RACK_MAX + 1 + i) * FL_LBA_GAP on (past the flash's
  * loops), each one taken the next id not on the rack, so a page cached of one taken off (or of another stick's) is not
  * taken for a later one's for SK_IDS takings.
  * Main loop only. Part of the unity build: app.c includes it, after the rack. */
@@ -23,6 +23,8 @@
 #define SK_POOL 1024u                           /* the masters' maps, words (4 KiB): 7 pieces each on average */
 #define SK_IDS (4095u - RACK_MAX)               /* the masters told apart: (RACK_MAX + 1 + SK_IDS - 1) * 2^20 < 2^32 */
 #define SK_LEN_MAX (FL_LBA_GAP / TP_PAGE_SECTORS * TP_PAGE)   /* a master's samples, at most: its place's (~1.7 h) */
+#define SK_PATHS 8192u                          /* the rack's files' paths, bytes: 128 each on average */
+#define SK_NOPATH 0xFFFFu                       /* (sk.po: no room for it: the session leaves the tape out) */
 #define SK_STAGE (9u * 512u)                    /* a read's sectors: a page's 4 KiB of mono 16-bit, however they fall */
 #define SK_LIST 400u                            /* a folder's entries listed, at most */
 #define SK_NAMES 8192u                          /* their names, bytes (each with its 0) */
@@ -41,15 +43,19 @@ static struct {
     uint16_t id[RACK_MAX];                      /* its place on the engine's drive (sk_lba) */
     uint32_t key[RACK_MAX];                     /* its file (sk_key: its path from the top), the list's marks */
     char name[RACK_MAX][32];
+    uint16_t po[RACK_MAX];                      /* its path: at sk_paths + po, its folder and its file, each with its 0
+                                                 * (in the rack's order) */
+    uint32_t paths_n;
     uint32_t pool[SK_POOL], pool_n;
     uint32_t next_id;
     const uint32_t *src_map, *pre_map;          /* SK_SRC's map (dub.c's), SK_PRE's (preview.c's) */
     /* the page under way (sk_start .. sk_poll), or a dub's page written (sk_write) */
     uint8_t on;                                 /* 1 a read under way, 2 a write */
     int8_t result;                              /* its end: 1 done, -1 failed */
-    uint8_t tag;                                /* 1: it is the dub's (dub.c), 2 the preview's (preview.c), whose end
-                                                 * is kept apart in dub_r (pre_r) too, for its poll after a settle */
-    int8_t dub_r, pre_r;
+    uint8_t tag;                                /* 1: it is the dub's (dub.c), 2 the preview's (preview.c), 3 the
+                                                 * session's (session.c), whose end is kept apart in dub_r (pre_r,
+                                                 * ses_r) too, for its poll after a settle */
+    int8_t dub_r, pre_r, ses_r;
     uint32_t r, at, end, k, n_s, nsec;          /* the master; its next byte, the page's end; samples made, wanted;
                                                  * the read's sectors */
     int16_t *out;
@@ -74,6 +80,7 @@ static struct {
     char names[SK_NAMES];
     uint32_t names_n, seen, t0, ms;             /* (entries looked at; when the listing began; the main loop's time) */
 } sl;
+static char sk_paths[SK_PATHS] PLAT_POOL;
 static uint8_t sk_stage[SK_STAGE] __attribute__((aligned(4))) PLAT_POOL;
 static FIL sk_f;
 static DIR sk_d;
@@ -300,6 +307,48 @@ static int sk_list_step(void)
 /* ------------------------------------------------------------------------------------ the rack's tapes --- */
 static const char SK_PIECES[] = "IN TOO MANY PIECES";
 
+static const char *sk_at(uint32_t r)            /* tape r's folder, from the top; its file's name after its 0 (0: not kept) */
+{
+    return sk.po[r] == SK_NOPATH ? 0 : sk_paths + sk.po[r];
+}
+
+static void sk_at_put(uint32_t r, const char *at, const char *f)   /* tape r's path kept, after the others' */
+{
+    uint32_t n = sk.paths_n, k;
+    const char *s;
+    sk.po[r] = SK_NOPATH;
+    for (k = 0; k < 2u; k++)
+        for (s = k ? f : at;; s++) {
+            if (n >= SK_PATHS) {
+                dbg_log("library: no room left for the path of %s: the session will leave it out", f);
+                return;
+            }
+            sk_paths[n++] = *s;
+            if (!*s)
+                break;
+        }
+    sk.po[r] = (uint16_t)sk.paths_n;
+    sk.paths_n = n;
+}
+
+static void sk_at_drop(uint32_t r)              /* tape r's path gone, the ones after it moved down */
+{
+    uint32_t a = sk.po[r], b, i;
+    if (a == SK_NOPATH)
+        return;
+    for (b = a; sk_paths[b]; b++)
+        ;
+    for (b++; sk_paths[b]; b++)
+        ;
+    b++;
+    for (i = b; i < sk.paths_n; i++)
+        sk_paths[i - (b - a)] = sk_paths[i];
+    sk.paths_n -= b - a;
+    for (i = 0; i < sk.n; i++)
+        if (sk.po[i] != SK_NOPATH && sk.po[i] > a)
+            sk.po[i] = (uint16_t)(sk.po[i] - (b - a));
+}
+
 static const char *sk_no(const char *why, const char *hint)   /* a refusal: why (its few words), and what to do */
 {
     sk_hint = hint;
@@ -419,6 +468,7 @@ static const char *sk_add(const char *at, const char *f)
     sk.pool_n += m[0];                          /* (FatFs: the words it used) */
     sk.key[r] = sk_key(at, f);
     sk_label(sk.name[r], f);
+    sk_at_put(r, at, f);
 #ifdef PLAT_HOST
     sk.made[r] = (uint8_t)sk_in_tapes(at);
 #endif
@@ -447,7 +497,9 @@ static void sk_remove(uint32_t r)
     for (i = sk.mo[r]; i + len < sk.pool_n; i++)
         sk.pool[i] = sk.pool[i + len];
     sk.pool_n -= len;
+    sk_at_drop(r);
     for (i = r; i + 1u < sk.n; i++) {
+        sk.po[i] = sk.po[i + 1u];
         __builtin_memcpy(&sk.w[i], &sk.w[i + 1u], sizeof sk.w[i]);
         __builtin_memcpy(sk.name[i], sk.name[i + 1u], sizeof sk.name[i]);
         sk.mo[i] = (uint16_t)(sk.mo[i + 1u] - len);
@@ -460,7 +512,7 @@ static void sk_remove(uint32_t r)
     sk.n--;
 }
 
-static void sk_clear(void) { sk.n = sk.pool_n = 0; }   /* the rack's tapes all off */
+static void sk_clear(void) { sk.n = sk.pool_n = sk.paths_n = 0; }   /* the rack's tapes all off */
 
 /* ---------------------------------------------------------------------------------------- their pages --- */
 /* the read of the page's next sectors begun: 0, or -1 */
@@ -552,6 +604,8 @@ static void sk_end(int8_t r)                    /* the transfer under way ended:
         sk.dub_r = r;
     else if (sk.tag == 2u)
         sk.pre_r = r;
+    else if (sk.tag == 3u)
+        sk.ses_r = r;
 }
 
 /* tp_io_t's poll: 0 still going, 1 the page made, -1 failed. A read done: its frames made, and the next begun */
@@ -604,8 +658,8 @@ fail:
     return -1;
 }
 
-/* n sectors from buf written at sector s of the stick, begun (a dub's page, dub.c: within its file): 0, or -1. Polled
- * by sk_poll, as a read is */
+/* n sectors from buf written at sector s of the stick, begun (a dub's page, dub.c, or the session's, session.c, which
+ * marks it its own: within its file): 0, or -1. Polled by sk_poll, as a read is */
 static int sk_write(uint32_t s, uint32_t n, const void *buf)
 {
     if (sk.on || plat_drive_begin(1, s, n, (void *)buf)) {

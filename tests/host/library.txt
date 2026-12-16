@@ -7,7 +7,7 @@
 # (stopped; at rest, NOT PLAYED) and back (played again), PLAY again (off); then LOOPS (Old takes/, Bass, Drone C, Loop
 # One, Many pieces, Rain on Glass - field): the three masters put on the rack and so on decks 1 to 3 (empty), the two
 # refused; deck 1 (Rain) played from the stick (every page as the file has it), then onto Drone C; EDIT's zoom read off
-# the stick; STICK + TEST (the rack emptied while it runs, the stick's again after, empty), the test stopped half way by
+# the stick; STICK + TEST (the rack emptied while it runs, the session back after), the test stopped half way by
 # STICK; pulled out.
 wait 2700
 expect rack 0
@@ -209,7 +209,7 @@ shot k7-testing.png
 wait 4500
 expect drive_writes >2047
 expect rack_stick 1
-expect rack 0
+expect rack 3
 turn K1 -1
 wait 200
 expect rack_stick 1

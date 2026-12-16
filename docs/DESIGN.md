@@ -59,7 +59,7 @@ minutes each, with RAM used only as a window onto them.
 /TAPES/      tapes the FM-1 writes: dubs of masters ("Rain.wav", "Rain 7.5 ips.wav": Make dub names them after
              their master) and new recordings (TAPE001.WAV ...), D3's format, readable by any computer
 /RECORDINGS/ the output recorded (REC001.WAV ...): 16-bit stereo WAV, loaded onto a deck as a master is
-/SESSIONS/   (later) which tape is on which deck, loop points, settings: small text files
+/SESSIONS/   the session, kept by itself (below): LAST A.TXT and LAST B.TXT, 16 KiB of text each
 ```
 
 **File systems.** FAT32 and exFAT (as sticks over 32 GB come), through fm1-base's FatFs with its exFAT built in
@@ -68,6 +68,30 @@ up to 2 TB). exFAT makes FatFs's file sizes 64-bit; a WAV over 4 GiB, which only
 4 GB). A file in one piece on exFAT has no chain in the FAT (its entry says so); FatFs's `get_fat` makes one up for
 it, so its fast-seek map (the decks' and the preview's), `f_expand` (a dub's file, the speed test's) and the dubs'
 raw writes work on both alike.
+
+**The session** (`app/session.c`, 2026-12-16). The rack in its order (each WAV's path), which tape is on which deck,
+every loop's start and end, every deck's settings, speed and mute, the effects' own, the lock and its transport:
+kept on the stick by itself and put back when the stick goes in again, unless RESUME SESSION (§6) is OFF.
+
+- **When it is saved:** nothing that changes the state says so; its sum is taken four times a second, and a state
+  that has changed and then rested 2 s (or kept changing for 15) is written. A change not written yet is written at
+  once as the port goes back to COMPUTER or the stick's test begins. Pulled out, the stick has it as of the last save.
+  Nothing is written on a stick until a WAV is put on the rack.
+- **Two files, in turn.** Each has a number that goes up and, on its END line, a sum (FNV-1a) of every byte before
+  it. The newest with a right sum is the session, so a stick pulled out in the middle of a write has the one before. A
+  file edited on a computer has a wrong sum, so it is passed over.
+- **How it is written:** as a dub's pages are. Both files are made through FatFs at their full 16 KiB, in one piece,
+  as the first WAV goes on the rack (nothing plays off the stick then); after that their four pages are written raw
+  into their own sectors, begun and polled, in turn with the decks' (first) and the preview's. If the state changes
+  in the middle, the write is given up and begun again once it rests.
+- **Put back:** the settings, then a WAV a frame onto the rack (each opened and mapped as when it is chosen), then
+  the decks' tapes, **paused**, the lock's transport stopped. A WAV not found (or refused) is left out, its deck empty,
+  and the top line says how many and the first one's name; the files are not written again until something changes, so
+  a WAV put back where it was is found the next time. A loop is put back only if its WAV is the length it was set on.
+- **Its text:** lines of words and whole numbers (`DECK 1 TAPE 2 SPEED 50 ..`, `FX ..`, `LOCK ..`, `TAPE 1 start end
+  length path`); a word not known is passed over, so a later version can add some.
+- Not kept: what plays and where in its loop, the page shown, solo's memory of who was on, the settings page's rows
+  (those are the FM-1's, in its flash). Later: several sessions with names, chosen in the library.
 
 **Masters and dubs.** A sample file is a master tape; a tape in `/TAPES` is a dub or a new recording. Either loads
 onto a deck and plays at once. Nothing is copied to play.
@@ -173,7 +197,7 @@ other for now; recording onto one comes with M4.
   data goes into one 4 KiB staging buffer and is converted into the page. A page of 24-bit stereo (12 KiB raw)
   takes three reads.
 - A dub or new tape is in the engine's own format and in one piece, so a page is one read with no conversion. Only
-  these are ever written.
+  these are ever written (and the session's own two files, above).
 - FatFs runs only while the streamer is idle. `tp_sync` writes every dirty page back before a file is closed,
   renamed or deleted.
 
@@ -659,6 +683,7 @@ and no click going round the echo. The sum is clamped to 24 bits; a limiter come
 | The tapes' waveforms for EDIT: 16 slots × 228 columns, a peak and an RMS byte each (the decks' tapes', then the last looked at) | 7.1 KiB | RAM |
 | FatFs (`FF_FS_TINY`), long-name buffer, exFAT's entry-set buffer (640 B), the USB drive's buffers | ~2.7 KiB | RAM |
 | The stick's probe's buffer, a 16 KiB command (`app/drive.c`; M1's first stage only); Make dub's while the library runs (never both): a page of the master, two of the dub, the master's map of 1,024 words (`app/dub.c`) | 16 KiB | pool |
+| The session (`session.c`): the page written or read (4 KiB), and the rack's files' paths (`stick.c`: 8 KiB, 128 bytes a tape on average; a path with no room left is logged and its tape left out of the session) | 12 KiB | pool |
 | Staging buffer for converting a master's pages: 9 sectors, a page of mono 16-bit however it falls (`app/stick.c`) | 4.5 KiB | pool |
 | Bitmap of the dub filling in (one at a time) | 4 KiB | pool |
 | The library's preview (`preview.c`, PLAY on its page): a ring of 4 pages of mono 16-bit, and its file's map (128 words) | 16.5 KiB | pool, RAM |
@@ -672,7 +697,8 @@ masters, 16.7; with 16, 9.9). With the library on the stick's top, its popups an
 same RAM, 53 KiB free, the image 198 KB. With the preview: 16.6 KiB more (the ring in the pool), 36 KiB free past
 the spare, the image 200 KB. With exFAT: 0.7 KiB more RAM, 35.7 KiB free past the spare, the image 205 KB. With
 SEQ's lock and REWIND ALL (the engine's lock state, a few words a deck): 192 B more, 35.5 KiB free past the spare,
-the image 210 KB.
+the image 210 KB. With the session: 12 KiB more in the pool and 0.8 of RAM, 22.7 KiB free past the spare, the image
+218 KB.
 
 **The flash build, measured:** 365 KiB of the packed budget's 464 (RAM code 5 KiB, RAM 48, pool 312), 91 KiB free
 past the 8 KiB kept spare; the image 867 KB of the 881 KB slot (`app_end` 0xDC000, §9), 701 KiB of it eight loops.
@@ -794,9 +820,9 @@ selected and the controls are its:
   K1–K4) changes it, each stopping at its ends. SELECT turns to the tapes again once the page closes. Five rows show
   at once; the page scrolls with SELECT, and a bar on the right shows where the rows shown are among them all.
   GLO again, or a page's button, closes it, and what changed is saved to the store (`OBJ_SETTINGS`, 12 bytes with
-  a magic and a version, 4; a bad or missing one: the defaults; version 1's, with its one third key, becomes live
-  button 2, PLAY and MUTE either side, versions 1 and 2 get WAV LOOPS on, and versions 1 to 3 CHANGE TAPE AT
-  ONCE). Everything else (PLAY, PRESET, the
+  a magic and a version, 5; a bad or missing one: the defaults; version 1's, with its one third key, becomes live
+  button 2, PLAY and MUTE either side, versions 1 and 2 get WAV LOOPS on, versions 1 to 3 CHANGE TAPE AT
+  ONCE, and versions 1 to 4 RESUME SESSION ON). Everything else (PLAY, PRESET, the
   keys) works on while it shows. The settings:
   - LIVE BUTTON 1, 2, 3: PLAY, MUTE, DRAG, PUSH, REVERSE, THROW, DAMAGE (PLAY, DRAG, MUTE).
   - DRAG AND PUSH: 0.5 to 8.0 s a speed unit (2.0).
@@ -810,12 +836,14 @@ selected and the controls are its:
   - ACCENT: the highlight colour (C_SEL: the selected cassette, the page, bars, ticks, the boot screen's name):
     orange (the default), amber, red, pink, violet, blue, cyan, green. Loaded before the boot screen is drawn.
   - USB PORT: COMPUTER (always, at a start), STICK, or STICK + TEST: the port a host for a stick (§3, the probe).
-    Never saved (D2). On STICK the rack is the stick's as soon as it is mounted, empty till SAVE's page puts WAVs on
-    it; on STICK + TEST its speed is tested first (a scratch file written and deleted), its tapes off the rack
+    Never saved (D2). On STICK the rack is the stick's as soon as it is mounted, its session put back (§3), or empty till
+    SAVE's page puts WAVs on it; on STICK + TEST its speed is tested first (a scratch file written and deleted), its tapes off the rack
     meanwhile. Turned between the two with a stick in, the test begins or stops. Its right side says what the port
     has: "A computer's, every start", looking for a stick, "SAVE opens the library", "3 tapes on the rack", testing
     its speed, the result ("R 612 W 405 KB/S"), or what went wrong (no FAT file system,
     would not start, not a stick, gone).
+  - RESUME SESSION: ON (the default), the stick keeps the session and has it put back (§3); OFF, nothing is kept and
+    the rack starts empty. The last row, after USB PORT.
 - **SAVE: the library page**, in place of the tapes (§3; the top line says LIBRARY, and the folder listed on the
   right): a row an entry, 10 at once (21 px, in FONT_S, Barlow 15 px: FONT_T's 10 px was too small to read at a
   glance), a scroll bar beside them. It opens on the stick's top. The first row is "..", up (the top has none); then
@@ -1009,11 +1037,13 @@ there before it goes on the device.
 that `tests/host/stick_img.c` makes with FatFs (its masters ramps, frame i's sample (i × 7) & 0x7FFF, so the
 simulator build checks every page it reads): **drive** (the USB PORT row, the speed test, pulled out, no file system:
 10 checks), **library** (masters onto the rack and refused, played and previewed off the stick, EDIT's zoom, STICK +
-TEST: 92), **rack** (`rack_full.py`: 71 masters in folders, the rack filled to 64, tapes taken off under playing
-decks: 73), **dub** (Make dub at each speed, stopped, pulled out: 79; then `tests/host/stick_check.c` reads the
+TEST: 95), **rack** (`rack_full.py`: 71 masters in folders, the rack filled to 64, tapes taken off under playing
+decks: 73), **dub** (Make dub at each speed, stopped, pulled out: 84; then `tests/host/stick_check.c` reads the
 image back: every dub against its master's ramp halved in doubles, every cluster in one file, the masters
-untouched) and **sync** (SEQ's lock on three masters, one paused and one at ×0.50: the transport turned, stopped and
-started, DRAGged, REWIND ALL, unlocked: 75). Each runs on a FAT32 image, then on an exFAT one
+untouched), **sync** (SEQ's lock on three masters, one paused and one at ×0.50: the transport turned, stopped and
+started, DRAGged, REWIND ALL, unlocked; SHIFT + SAVE, SOLO: 163) and **session** (saved by itself, put back, saved as the port goes back,
+RESUME SESSION off: 69; then its newest file spoiled and a WAV deleted, the one before put back without it: 21;
+`stick_check` reads both files back after each: one piece, the sum right). Each runs on a FAT32 image, then on an exFAT one
 (`stick_img --exfat`: `drive-exfat` and so on), where `stick_check` counts the clusters in use in the allocation
 bitmap, as a file in one piece has no chain in the FAT.
 A suite passes when every `expect` in it says ok. `sh tests/run_host_tests.sh screens` makes the manual's screenshots
@@ -1141,22 +1171,20 @@ them; `tests/host/png_pack.py` deflates them (~130 KB for the eighteen).
     clusters in use 2,275 in files and folders and 2,275 in the bitmap, none shared). Still to do: an exFAT stick
     on the device.
 - **M3, four decks:** the character pages, the effects, the mixer. RAM code if the render stalls.
-- **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT; sessions on the stick.
+- **M4, recording:** new tapes, dubs (REC on a master, filled in behind; Make dub), overdub and punch, the record page, the output into a file (§6, REC), PRINT. **The session on the stick: built (2026-12-16, §3), in the simulator**; sessions with names later.
 - **M5, release:**
   - The SD card as a drive.
   - Manual and site. **Drafted (2026-12-12):** `app/docs/MANUAL.md` (for players: what you need, the library and
     Make dub, the decks, the pages, the keys, the settings, what is written on the stick, troubleshooting) with the
     simulator's screenshots, and the site's front page `app/site/landing.md`, where fm1-base's `make_site.py` looks for
-    them; `fm1.toml` has the site's `install`, `site` and `screenshot` for firmware.json (substatica.github.io/flutter-fm1,
-    not published: the repository is private). `make_site.py` also wants the browser emulator's build (`emu/app.wasm`),
+    them; `fm1.toml` has the site's `install`, `site` and `screenshot` for firmware.json (substatica.github.io/flutter-fm1). `make_site.py` also wants the browser emulator's build (`emu/app.wasm`),
     which flutter does not have yet (next item).
   - The site without the emulator. **Made (2026-12-15):** `tools/make_site.sh X.Y [OUT]` builds the release and
     the site, with `--no-emu` (`patches/fm1-base/0003-site-without-emu.patch`: no `emu/`, no Emulator link; the
     pages' header shown for a title of the firmware's name in any case, as flutter's "flutter" is FLUTTER in
-    fm1.toml): the front page, the web installer, the manual and the download. Not published: the repository is
-    private, and making it public, and the site, is the owner's call.
+    fm1.toml): the front page, the web installer, the manual and the download. On the repository's `gh-pages` branch.
   - The browser emulator, with a RAM-backed drive.
-  - Release.
+  - Release. **0.1-beta, the first (2026-12-16):** the repository public, the package on its releases page, the site.
 - **Later:** a computer's audio as a source (with the SD card, D5); a voice on the keys (D5); a hub with a stick
   and an audio interface; LINK (the four decks as one four-track); lift and drop
   between decks (OP-1); splice markers (`cue` chunk, Morphagene); loop lengths locked to MIDI clock.

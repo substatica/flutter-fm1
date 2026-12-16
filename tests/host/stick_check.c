@@ -6,7 +6,8 @@
  *
  * Every file's and folder's clusters walked (none shared, none lost), each file outside /TAPES summed (a line
  * "file PATH SIZE SUM PIECES", to compare with a fresh image's: the masters untouched), and each WAV in /TAPES checked
- * against what its master should make (DESIGN D3's format; its samples against the ramp, halved in doubles).
+ * against what its master should make (DESIGN D3's format; its samples against the ramp, halved in doubles). The
+ * session's two files (session.c) are checked too: 16 KiB, in one piece, the sum on the END line right.
  * FAT32 or exFAT (built with -DFM1B_SD_EXFAT=1): on exFAT the clusters in use are the allocation bitmap's, as a file
  * in one piece has no chain in the FAT. */
 #include <stdio.h>
@@ -187,6 +188,26 @@ static void check_tape(const char *name)
     }
 }
 
+static void check_session(const char *path)
+{
+    uint32_t pieces = 0, size = load(path, &pieces), i, h = 2166136261u, num = 0, sum = 0, end = 0;
+    sscanf((char *)fb, "FLUTTER SESSION 1 NUMBER %u", &num);
+    for (i = 0; i < size && !end; i++) {
+        if ((!i || fb[i - 1] == '\n') && !memcmp(fb + i, "END ", 4))
+            end = sscanf((char *)fb + i, "END %u", &sum) == 1;
+        else
+            h = (h ^ fb[i]) * 16777619u;
+    }
+    while (i < size && fb[i] != '\n') i++;
+    for (; i < size && fb[i] == '\n'; i++) ;
+    {
+        int ok = size == 16384u && pieces == 1u && end && i == size && (sum == h || !num);
+        printf("%s session %s: number %u, %u bytes, %u piece(s), sum %s\n", ok ? "good" : "BAD", path, num, size, pieces,
+               sum == h ? "right" : "WRONG");
+        bad += !ok;
+    }
+}
+
 static void walk(const char *path, int tapes)
 {
     DIR d;
@@ -202,6 +223,7 @@ static void walk(const char *path, int tapes)
             label(masters[n_masters][0], fi.fname);
             strcpy(masters[n_masters++][1], fi.fname);
         }
+        if (!strcmp(path, "/SESSIONS")) { check_session(sub); continue; }
         if (tapes) {
             uint32_t p = 0;
             FIL f;

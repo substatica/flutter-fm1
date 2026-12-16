@@ -823,8 +823,11 @@ void tp_load(tp_engine_t *e, uint32_t deck, const tp_tape_t *t, uint32_t pos)
     tp_deck_t *d = &e->deck[deck];
     d->loaded = 0;
     TP_BARRIER();
-    if (!t)
+    if (!t) {                                   /* (off: its motor stopped, which the render no longer sees to) */
+        d->speed = 0.0f;
+        d->lk_on = 0;
         return;
+    }
     d->tape = *t;
     d->pos = (int32_t)(pos < t->len ? pos : 0u);
     d->frac = 0;

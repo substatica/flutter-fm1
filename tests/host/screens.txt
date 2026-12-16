@@ -70,7 +70,7 @@ expect rack 6
 tap OCT-
 wait 400
 expect lib_cur 0
-turn SELECT 4
+turn SELECT 5
 wait 2000
 shot screen-library.png
 tap PLAY
@@ -96,8 +96,8 @@ shot screen-dub-making.png
 wait 1500
 expect dub_made 1
 expect rack 7
-expect lib_rows 8
-expect lib_cur 5
+expect lib_rows 9
+expect lib_cur 6
 tap SAVE
 wait 200
 expect deck1_tape 1
@@ -206,7 +206,7 @@ tap SAVE
 wait 300
 turn SELECT -10
 wait 60
-turn SELECT 2
+turn SELECT 3
 wait 60
 tap REC
 wait 400

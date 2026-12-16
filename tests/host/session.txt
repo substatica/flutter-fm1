@@ -1,0 +1,174 @@
+# (tests/run_host_tests.sh: STICKIMG is stick_img's masters stick)
+# The session (session.c): nothing written on a stick till a WAV goes on the rack; three masters put on it (Rain, Bass,
+# Drone C: decks 1 to 3), tape 1's loop start moved, tape 2 at x0.50 and level down, tape 3 muted, the lock on and
+# playing: saved once it rests (twice: the WAVs, then the rest). The stick pulled out and put in again: everything back,
+# paused (the rack, the decks, the loop, the speeds, the mute, the lock), and nothing written
+# for it. A change and the port to COMPUTER at once: saved as it goes. RESUME SESSION off: the rack empty, nothing
+# written; on again: back. Last, two changes each saved, for session2.txt and session3.txt, which start from this image.
+wait 2700
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+turn K1 1
+wait 100
+usbh stick STICKIMG
+wait 500
+expect rack_stick 1
+expect rack 0
+expect ses_num 0
+wait 3000
+expect drive_writes 0
+expect ses_saves 0
+tap SAVE
+wait 300
+tap REC
+wait 400
+turn SELECT 6
+wait 60
+tap REC
+wait 150
+turn SELECT -4
+wait 60
+tap REC
+wait 150
+turn SELECT 1
+wait 60
+tap REC
+wait 150
+expect rack 3
+expect ses_saves 0
+wait 3000
+expect ses_saves 1
+expect ses_num 1
+tap SAVE
+wait 300
+expect deck1_start 44100
+tap EDIT
+wait 200
+turn K1 4
+wait 200
+expect deck1_start >44100
+tap HOME
+wait 200
+turn SELECT 1
+wait 60
+turn PRESET -10
+wait 60
+turn K2 -10
+wait 60
+expect deck2_set 50
+expect deck2_level 60
+tap SEL
+wait 200
+turn K3 -1
+wait 100
+expect deck3_mute 1
+tap HOME
+wait 100
+tap PLAY
+wait 200
+tap SEQ
+wait 500
+expect lock 1
+expect deck1_play 1
+expect deck2_speed 50
+wait 3500
+expect ses_saves 2
+expect deck1_under 0
+expect io_errors 0
+wait 2000
+expect ses_saves 2
+usbh unplug
+wait 500
+expect rack_stick 0
+expect rack 0
+expect deck1_loaded 0
+usbh stick STICKIMG
+wait 200
+shot s1-back.png
+wait 500
+expect rack 3
+expect ses_back 3
+expect ses_missing 0
+expect ses_loading 0
+expect deck1_tape 1
+expect deck2_tape 2
+expect deck3_tape 3
+expect deck4_loaded 0
+expect deck1_start >44100
+expect deck1_end 132300
+expect deck2_set 50
+expect deck3_mute 1
+expect deck1_mute 0
+expect deck2_level 60
+expect lock 1
+expect lk_play 0
+expect deck1_play 0
+expect deck2_play 0
+expect deck1_speed 0
+wait 3500
+expect ses_saves 2
+expect ses_num 2
+tap PLAY
+wait 800
+expect deck1_speed 100
+expect deck2_speed 50
+expect deck1_under 0
+expect io_errors 0
+expect sk_ramp_bad 0
+tap PLAY
+wait 500
+# a change, and the port to COMPUTER before it has rested
+turn K2 -5
+wait 30
+tap GLO
+wait 100
+expect ses_saves 2
+turn K1 -1
+wait 400
+expect rack_stick 0
+expect ses_saves 3
+turn K1 1
+wait 1000
+expect rack_stick 1
+expect rack 3
+expect ses_num 3
+expect deck2_level 50
+# RESUME SESSION off: the stick as a new one
+turn SELECT 1
+wait 100
+shot s2-resume.png
+turn K1 -1
+wait 200
+usbh unplug
+wait 500
+usbh stick STICKIMG
+wait 800
+expect rack_stick 1
+expect rack 0
+expect deck1_loaded 0
+wait 3000
+expect ses_saves 3
+# on again: back
+turn K1 1
+wait 200
+usbh unplug
+wait 500
+usbh stick STICKIMG
+wait 800
+expect rack 3
+expect ses_num 3
+expect deck2_level 50
+tap GLO
+wait 200
+# two changes, each saved: what the older file has, then the newest
+turn K2 -5
+wait 3500
+expect ses_num 4
+expect deck2_level 40
+turn K2 -5
+wait 3500
+expect ses_num 5
+expect deck2_level 30
+expect io_errors 0

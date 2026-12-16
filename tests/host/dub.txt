@@ -5,7 +5,8 @@
 # with it), onto the rack; Drone C at 3.75 ips while deck 1 plays the first dub; Many pieces (too many for the rack) at
 # 15 ips; Low rate (22.05 kHz: 7.5 ips at most); Rain at 7.5 again (" 2"); Long take stopped half way (deleted); the
 # top and /TAPES listed, a dub off the rack and on again; Long take again, the stick pulled half way (DUB.TMP left);
-# the stick in again (the top listed: into LOOPS), Bass at 15 ips (DUB.TMP made over).
+# the stick in again (its session back: the five tapes; the top listed, SESSIONS on it now: into LOOPS), Bass at 15 ips
+# (DUB.TMP made over).
 wait 2700
 tap GLO
 wait 200
@@ -168,7 +169,7 @@ expect dub_made 5
 expect rack 5
 tap OCT-
 wait 200
-expect lib_rows 6
+expect lib_rows 7
 expect lib_cur 0
 shot d7-top.png
 press REC
@@ -176,7 +177,7 @@ wait 600
 release REC
 wait 100
 expect dub_state 0
-turn SELECT 1
+turn SELECT 2
 wait 60
 tap REC
 wait 400
@@ -192,8 +193,8 @@ wait 200
 expect rack 5
 tap OCT-
 wait 200
-expect lib_cur 1
-turn SELECT -1
+expect lib_cur 2
+turn SELECT -2
 wait 60
 tap REC
 wait 400
@@ -218,7 +219,7 @@ usbh stick STICKIMG
 wait 500
 expect rack_stick 1
 expect lib_state 2
-expect lib_rows 6
+expect lib_rows 7
 expect lib_cur 0
 tap REC
 wait 400
@@ -235,7 +236,7 @@ tap REC
 wait 1500
 expect dub_made 6
 expect dub_failed 2
-expect rack 1
+expect rack 6
 expect sk_errors 1
 shot d9-again.png
 # the preview while a long tape's waveform is read (Long take, 60 s, onto the rack: its waveform minutes of pages on
@@ -244,7 +245,7 @@ turn SELECT 2
 wait 60
 tap REC
 wait 150
-expect rack 2
+expect rack 7
 turn SELECT -1
 wait 60
 tap PLAY

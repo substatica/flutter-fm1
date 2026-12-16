@@ -288,6 +288,7 @@ static int wave_next(void)
 /* a stick's masters' waveforms (stream_pump, the engine wanting no page): a page at a time off the stick, its frames
  * summed as they come (stick.c's sk_sink); one that will not read is left flat from there */
 static int pv_wants(void);                      /* (preview.c: its ring wants a page) */
+static int ses_wants(void);                     /* (session.c: its file's next page to write) */
 static void wave_pump(void)
 {
     int r;
@@ -303,7 +304,7 @@ static void wave_pump(void)
         }
         wave.page++;
     }
-    if (io_asked || zoom_wants() || pv_wants())
+    if (io_asked || zoom_wants() || pv_wants() || ses_wants())
         return;                                 /* (the engine's turn first, then the zoom's and the preview's: a long
                                                  * tape's waveform, minutes of pages, kept the preview silent) */
     if (!wave.on && !wave_next())
@@ -529,6 +530,12 @@ static int dub_wants(void);                     /* (its next to begin) */
 static void dub_pump(void);
 static void dub_tick(void);                     /* (main loop: made, named; failed, its file deleted) */
 static void dub_gone(void);                     /* (the stick gone: given up) */
+static int ses_pump_on(void);                   /* (session.c: the session being written, its page under way) */
+static void ses_pump(void);
+static void ses_make(void);                     /* (a WAV about to go on the rack: its files made) */
+static void ses_stick(void);                    /* (a stick's library on: its session put back) */
+static void ses_gone(void);                     /* (the library going: a change saved at once) */
+static void ses_tick(void);                     /* (main loop: put back a WAV a pass; a change saved once it rests) */
 static void side_pump(void)
 {
     static uint8_t turn;
@@ -542,8 +549,12 @@ static void side_pump(void)
         zoom_pump();
     else if (dub_busy())
         dub_pump();
+    else if (ses_pump_on())
+        ses_pump();
     else if (pv_wants())
         pv_pump();
+    else if (ses_wants())
+        ses_pump();
     else if (zoom.want)
         zoom_pump();
     else if (dub_wants() && (turn ^= 1u))
@@ -717,8 +728,9 @@ static const char *const LB_NAME[NLB] = {"PLAY", "MUTE", "DRAG", "PUSH", "REVERS
 static const uint8_t SPEED_STEP[NSTEPS] = {1u, 2u, 5u, 10u};   /* PRESET's and SPEED's, hundredths a detent */
 #define NACCENTS 8
 #define CFG_MAGIC 0xF1u
-#define CFG_VER 4u                              /* (3: no CHANGE TAPE, 10 bytes; 2: no WAV LOOPS either, its byte 0;
-                                                 * 1: one third key, PLAY and MUTE fixed either side of it) */
+#define CFG_VER 5u                              /* (4: no RESUME SESSION, its byte 0; 3: no CHANGE TAPE, 10 bytes;
+                                                 * 2: no WAV LOOPS either, its byte 0; 1: one third key, PLAY and MUTE
+                                                 * fixed either side of it) */
 
 static struct {
     uint8_t magic, ver;
@@ -729,7 +741,7 @@ static struct {
     uint8_t accent;                             /* ACCENT's */
     uint8_t wav_loops;                          /* 1: a tape loads on its WAV's own loop points, if it has them */
     uint8_t change;                             /* CHANGE TAPE: 0 at once, 1 as the tape playing comes round */
-    uint8_t pad;
+    uint8_t resume;                             /* RESUME SESSION: 1, the stick keeps the session (session.c) */
 } cfg;
 
 static void cfg_load(void)                      /* the saved settings, or the defaults (once: the boot screen's first) */
@@ -753,7 +765,8 @@ static void cfg_load(void)                      /* the saved settings, or the de
         cfg.step = b[5];
         cfg.accent = b[6];
         cfg.wav_loops = 1;
-        cfg.change = cfg.pad = 0;
+        cfg.change = 0;
+        cfg.resume = 1;
         n = (int)sizeof cfg;
     } else if (n == 10 && b[0] == CFG_MAGIC && (b[1] == 2u || b[1] == 3u)) {   /* 2's and 3's: the same so far */
         for (i = 0; i < 10u; i++)
@@ -761,18 +774,23 @@ static void cfg_load(void)                      /* the saved settings, or the de
         cfg.ver = CFG_VER;
         if (b[1] == 2u)
             cfg.wav_loops = 1;                  /* (WAV LOOPS on) */
-        cfg.change = cfg.pad = 0;               /* (CHANGE TAPE at once) */
+        cfg.change = 0;                         /* (CHANGE TAPE at once) */
+        cfg.resume = 1;
         n = (int)sizeof cfg;
     } else if (n == (int)sizeof cfg) {
         for (i = 0; i < sizeof cfg; i++)
             c[i] = b[i];
+        if (cfg.ver == 4u) {                    /* (4's: the same, RESUME SESSION on) */
+            cfg.ver = CFG_VER;
+            cfg.resume = 1;
+        }
     }
     for (i = 0; i < NLIVE && n == (int)sizeof cfg; i++)
         if (cfg.live[i] >= NLB)
             n = 0;
     if (n != (int)sizeof cfg || cfg.magic != CFG_MAGIC || cfg.ver != CFG_VER || cfg.drag_ds < 5u ||
         cfg.drag_ds > 80u || cfg.motor_ds > 30u || cfg.step >= NSTEPS || cfg.accent >= NACCENTS || cfg.wav_loops > 1u ||
-        cfg.change > 1u) {
+        cfg.change > 1u || cfg.resume > 1u) {
         cfg.magic = CFG_MAGIC;
         cfg.ver = CFG_VER;
         cfg.live[0] = LB_PLAY;
@@ -783,7 +801,8 @@ static void cfg_load(void)                      /* the saved settings, or the de
         cfg.step = 2;
         cfg.accent = 0;
         cfg.wav_loops = 1;
-        cfg.change = cfg.pad = 0;
+        cfg.change = 0;
+        cfg.resume = 1;
     }
 }
 
@@ -870,7 +889,7 @@ static void rack_loop(uint32_t r)                /* tape r's loop: its WAV's own
     st.lstart[r] = 0;
     st.lend[r] = r < rack_n ? rack[r].len : 0u;
     if (r < rack_n && cfg.wav_loops && rack[r].wl[1] > rack[r].wl[0] && rack[r].wl[1] <= rack[r].len) {
-        st.lstart[r] = rack[r].wl[0];           /* (later: a session's first) */
+        st.lstart[r] = rack[r].wl[0];           /* (a session's, put back, after: ses_wav) */
         st.lend[r] = rack[r].wl[1];
     }
 }
@@ -1387,15 +1406,11 @@ static const char *lib_other(const char *f)    /* a sound file that is not a WAV
     return t;
 }
 
-/* WAV f in the folder at onto the rack, after the tapes on it, and onto the first empty deck if one is (the others as
- * they are: HOME's TAPE puts it on one): 0, or why not */
-static void change_tape(uint32_t k, uint32_t r);
-static uint8_t rack_onto;                       /* (rack_put: the deck its tape went onto, 1 .. 4; 0 none) */
-static const char *rack_put(const char *at, const char *f)
+/* WAV f in the folder at onto the rack, after the tapes on it: 0, or why not */
+static const char *rack_take(const char *at, const char *f)
 {
     const char *why;
-    uint32_t r = rack_n, k;
-    rack_onto = 0;
+    uint32_t r = rack_n;
     if (!rack_stick)
         return "NO STICK";
     sk_settle();
@@ -1409,6 +1424,20 @@ static const char *rack_put(const char *at, const char *f)
     rack_n++;
     rack_loop(r);
     wave.slot[r] = WV_NONE;
+    return 0;
+}
+
+/* the same, and onto the first empty deck if one is (the others as they are: HOME's TAPE puts it on one) */
+static void change_tape(uint32_t k, uint32_t r);
+static uint8_t rack_onto;                       /* (rack_put: the deck its tape went onto, 1 .. 4; 0 none) */
+static const char *rack_put(const char *at, const char *f)
+{
+    const char *why;
+    uint32_t r = rack_n, k;
+    rack_onto = 0;
+    if ((why = rack_take(at, f)) != 0)
+        return why;
+    ses_make();
     for (k = 0; k < TP_DECKS; k++)              /* onto the first empty deck, if one is (paused): so the first four
                                                  * chosen fill the four */
         if (!eng.deck[k].loaded && !(ui.picking && ui.pick_deck == k)) {
@@ -1513,12 +1542,14 @@ static void lib_stick(void)                     /* a stick mounted (or its test 
     lib_back_on = 0;
     lib_list("");
     dbg_log("library: the stick's; the rack empty till its WAVs are chosen (SAVE)");
+    ses_stick();                                /* (or its session put back) */
 }
 
 static void lib_gone(void)                      /* the stick gone (or tested): its tapes off the rack, the decks emptied */
 {
     pv_off();
     dub_gone();
+    ses_gone();                                 /* (a change not saved yet saved, the stick still there) */
     sk_list_stop();
     lib_ready = lib_back_on = ui.pop = 0;
     ui.redraw_lib = ui.redraw_head = 1;
@@ -1534,6 +1565,7 @@ static void lib_gone(void)                      /* the stick gone (or tested): i
 #include "drive.c"                              /* the stick's probe: the settings page's USB PORT row (M1) */
 #include "dub.c"                                /* Make dub: a WAV copied onto a tape of /TAPES (M2) */
 #include "preview.c"                            /* the library's preview: PLAY on its page (M2) */
+#include "session.c"                            /* the session: kept on the stick, put back when it comes in */
 
 #ifdef PLAT_HOST
 int app_expect(const char *what, int *got)      /* (app.h) */
@@ -1557,6 +1589,10 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             *got = (int)(d->speed * 100.0f + (d->speed < 0.0f ? -0.5f : 0.5f));
         else if (!strcmp(what + 6, "level"))
             *got = st.set[what[4] - '1'][S_LEVEL];
+        else if (!strcmp(what + 6, "start"))    /* (its tape's loop, samples) */
+            *got = (int)st.lstart[st.tape[what[4] - '1']];
+        else if (!strcmp(what + 6, "end"))
+            *got = (int)st.lend[st.tape[what[4] - '1']];
         else if (!strcmp(what + 6, "mute"))
             *got = st.mute[what[4] - '1'];
         else if (!strcmp(what + 6, "echo"))     /* (its sends and filter, %) */
@@ -1575,11 +1611,32 @@ int app_expect(const char *what, int *got)      /* (app.h) */
             return 0;
         return 1;
     }
-    if (!strcmp(what, "lock"))
+    if (!strcmp(what, "ses_saves"))             /* (sessions saved; its number; tapes put back, left out; loading) */
+        *got = (int)ses.saves;
+    else if (!strcmp(what, "ses_num"))
+        *got = (int)ses.num;
+    else if (!strcmp(what, "ses_back"))
+        *got = (int)ses.back;
+    else if (!strcmp(what, "ses_missing"))
+        *got = (int)ses.missing;
+    else if (!strcmp(what, "ses_loading"))
+        *got = ses.loading;
+    else if (!strcmp(what, "lock"))
         *got = st.lk;
     else if (!strcmp(what, "page"))             /* (the page shown: 0 HOME .. 4 SOLO) */
         *got = st.page;
-    else if (!strcmp(what, "echo_time"))        /* (the echo's time, ms: the effects' own) */
+    else if (!strcmp(what, "moved")) {          /* (settings not as at first: every tape's, its speed and mute, the
+                                                 * effects' own, the lock: SHIFT + SAVE's, none) */
+        uint32_t k, i;
+        *got = (st.time_ms != 450u) + (st.lk != 0u) + (st.lk_speed != 100) + (st.lk_play != 0u);
+        for (i = 0; i < NFXS; i++)
+            *got += st.fxs[i] != fxs0[i];
+        for (k = 0; k < TP_DECKS; k++) {
+            *got += (st.speed[k] != 100) + (st.mute[k] != 0u) + (st.play[k] != 0u);
+            for (i = 0; i < NS; i++)
+                *got += st.set[k][i] != SET0[i];
+        }
+    } else if (!strcmp(what, "echo_time"))        /* (the echo's time, ms: the effects' own) */
         *got = st.time_ms;
     else if (!strcmp(what, "ask"))              /* (SHIFT + FX asking: the deck, from 1; SHIFT + SAVE: 5; 0: none) */
         *got = ui.ask != 0u && plat_ms() - ui.ask < ASK_MS ? (int)ui.ask_what + 1 : 0;
@@ -2196,7 +2253,7 @@ static void tape_mute(uint32_t k, int on)       /* a tape muted (its level, and 
     tape_word(t, k);
     app_say(t, on ? "MUTE" : "UNMUTE");
     dbg_log("tape %u %s", k + 1u, on ? "muted" : "unmuted");
-    ui.redraw = 1;
+    ui.redraw = ui.redraw_set = 1;              /* (SOLO's dials: the mutes, from the keys too) */
 }
 
 /* SEL held: the selected tape soloed, every other muted (it unmuted); already the only one on, every tape unmuted.
@@ -2309,6 +2366,7 @@ static void rewind_all(void)                    /* every tape to its loop's star
  * a page's button, closes it, saving what changed. The rest (PLAY, PRESET, the keys) work on as ever */
 enum { ST_LIVE1, ST_LIVE2, ST_LIVE3, ST_DRAG, ST_MOTOR, ST_STEP, ST_WAVLOOPS, ST_CHANGE, ST_ACCENT,
        ST_USB,                                  /* (drive.c's: the port, never saved) */
+       ST_RESUME,                               /* (session.c's: the session kept on the stick) */
        NST };
 #define CFG_ROWS 5                              /* the rows the page shows at once */
 
@@ -2359,6 +2417,9 @@ static void cfg_turn(int32_t e)                 /* the row's setting, a detent a
         break;
     case ST_CHANGE:
         cfg.change = (uint8_t)clamp((int32_t)cfg.change + e, 0, 1);
+        break;
+    case ST_RESUME:
+        cfg.resume = (uint8_t)clamp((int32_t)cfg.resume + e, 0, 1);
         break;
     case ST_USB:                                /* the port: not a setting kept (every start is a device) */
         drv_switch((int)clamp((int32_t)drv.on + e, 0, 2));
@@ -3177,7 +3238,8 @@ static void draw_head(void)
 static void draw_cfg(void)
 {
     static const char *const NAME[NST] = {"LIVE BUTTON 1", "LIVE BUTTON 2", "LIVE BUTTON 3", "DRAG AND PUSH",
-                                          "MOTOR", "SPEED STEP", "WAV LOOPS", "CHANGE TAPE", "ACCENT", "USB PORT"};
+                                          "MOTOR", "SPEED STEP", "WAV LOOPS", "CHANGE TAPE", "ACCENT", "USB PORT",
+                                          "RESUME SESSION"};
     static const char *const LB_DESC[NLB] = {"Plays or pauses", "Mutes, or back", "Held: slows to a stop",
                                              "Held: speeds up to x2", "Turns the tape round", "Held: all into the echo",
                                              "Held: dropouts, snags"};
@@ -3224,6 +3286,10 @@ static void draw_cfg(void)
         case ST_USB:
             caps(t, drv.on == 2u ? "STICK + TEST" : drv.on ? "STICK" : "COMPUTER", 15u);
             desc = drv.on ? drv.status : "A computer's, every start";
+            break;
+        case ST_RESUME:
+            caps(t, cfg.resume ? "ON" : "OFF", 15u);
+            desc = cfg.resume ? "The stick keeps it" : "Starts with an empty rack";
             break;
         default:
             caps(t, ACCENT_NAME[cfg.accent], 15u);
@@ -3576,6 +3642,7 @@ void app_frame(void)
     dbg_tick();
     drv_tick();                                 /* (the stick's probe: the host's news, the test's commands) */
     deck_tick();                                /* (decks being emptied: their tapes off, faded out) */
+    ses_tick();                                 /* (the session: put back, or saved once a change rests) */
     ann_tick(now);
     if (bootscr.on && boot_frame(now, touched))
         return;

@@ -8,6 +8,13 @@ a computer. On the FM-1 it plays WAV files from a USB stick: choose them in its 
 them on any of the four tapes, and make dubs of them (copies at a slower tape speed, or of a file that won't play
 as it is). Recording comes later ([milestones](docs/DESIGN.md#9-milestones)).
 
+## Install
+
+Open the [install page](https://substatica.github.io/flutter-fm1/install/) in Chrome or Edge, with the FM-1 connected
+by USB, and press Install. The same page puts M-VAVE's own firmware back. You install it at your own risk. The
+packages are on the [releases page](https://github.com/substatica/flutter-fm1/releases), and the
+[manual](https://substatica.github.io/flutter-fm1/manual/) has what you need and how to play it.
+
 ## The idea
 
 - **Four tape decks**, each running a loop of its own length, so they drift against each other as Eno's tape loops
@@ -98,19 +105,23 @@ One tape is selected (orange), and the controls are its:
 - **GLO** opens the settings page; GLO again, or a page button, goes back (and saves the settings, which a power-off
   keeps). SELECT picks a setting (the page scrolls) and K1 changes it: the three live buttons, how hard DRAG and PUSH
   pull, the motor's glide (how long playing, pausing and speed changes take), PRESET's step (0.01 to 0.10), WAV
-  LOOPS, CHANGE TAPE, the accent colour (orange, amber, red, pink, violet, blue, cyan or green), and USB PORT.
+  LOOPS, CHANGE TAPE, the accent colour (orange, amber, red, pink, violet, blue, cyan or green), USB PORT and RESUME SESSION.
   - **WAV LOOPS** (on at first): a tape starts on its WAV's own loop points, if the WAV has them (a `smpl` chunk,
     as samplers and loop editors write). Off, it starts on the whole tape. It acts as a WAV goes on the rack.
   - **CHANGE TAPE**: AT ONCE (the default), the TAPE dial changes the loop as the knob rests. AT LOOP, a playing
     tape finishes its loop first (CUED shows under the cassette until it comes round); turning back to the loop
     playing calls the change off.
   - **USB PORT**: COMPUTER at every start. STICK makes the port a host for a USB stick (FAT32 or exFAT, on a powered OTG
-    cable: see Hardware); once the FM-1 finds it, the rack is the stick's, empty until you choose WAVs in the
-    library. STICK + TEST first measures the stick's speed and shows it ("R 612 W 405 KB/S"): it writes a 1 MiB
-    file, `FLUTTER.TMP`, reads it back and deletes it. Apart from that and the dubs you make (in `TAPES`), nothing on
-    the stick is written: your WAVs never are. On STICK, a
+    cable: see Hardware); once the FM-1 finds it, the session is back as you left it, or, on a new stick, the
+    rack is empty until you choose WAVs in the library. STICK + TEST first measures the stick's speed and shows it ("R 612 W 405 KB/S"): it writes a 1 MiB
+    file, `FLUTTER.TMP`, reads it back and deletes it. Apart from that, the dubs you make (in `TAPES`) and the
+    session (in `SESSIONS`), nothing on the stick is written: your WAVs never are. On STICK, a
     computer can't see the FM-1 (to update it, or for its log). Turn the row back to COMPUTER, then
     `python tools/flutter_log.py` shows what happened (switch the FM-1 off first and its log is lost).
+  - **RESUME SESSION** (on at first): the stick keeps the session. Off, nothing is kept, and the rack starts empty.
+- **The session is kept on the stick by itself:** the rack, each deck's tape, the loops' ends, every setting and the
+  lock, a couple of seconds after the last change. Put the stick in again (USB PORT to STICK) and it's all back,
+  paused. A WAV that's gone is left out, and the top line names it.
 - **SAVE** opens the library (above); SAVE again goes back. **SHIFT + SAVE** clears everything: every deck emptied and
   stopped, the lock, mutes and solo off, every tape's settings and speed and every effect as they started, once SHIFT + SAVE again within 3 s confirms it.
 - **SEQ** locks the tapes together, as the reels of one machine (its light on, LOCK on the top line): each keeps its
@@ -137,11 +148,11 @@ B3, F4, B4, F5 and F♯5 aren't used yet.
   ```
 
 - Hear the engine: `build/tests/render IN.wav OUT.wav name=value ...` (see DESIGN §8).
-- The firmware in the host simulator (DESIGN §8.1): the stick, the library, the rack, Make dub and the lock, over
+- The firmware in the host simulator (DESIGN §8.1): the stick, the library, the rack, Make dub, the lock and the session, over
   stick images made for them; and the manual's screenshots:
 
   ```sh
-  sh tests/run_host_tests.sh                # drive, library, rack, dub, sync
+  sh tests/run_host_tests.sh                # drive, library, rack, dub, sync, session
   sh tests/run_host_tests.sh screens        # app/docs/img, on a stick of demo loops
   ```
 - The firmware (Linux x86-64 or WSL, with JieLi's toolchain; see the script):

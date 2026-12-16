@@ -76,6 +76,9 @@ see four empty decks, each saying NO TAPE.
 4. Press **PLAY** to play the selected deck. Turn **SELECT** to the next deck, and press PLAY again.
 5. To put another tape from the rack on the selected deck, turn **K1** (TAPE, the first dial on HOME).
 
+Next time, only steps 1 and 2 are needed: the stick keeps your session, and everything comes back as you left it,
+paused (see The session, in part 5).
+
 ![The settings page with USB PORT set to STICK, and "SAVE opens the library" beside it](img/screen-usb.png "USB PORT on STICK")
 
 ---
@@ -99,7 +102,7 @@ see four empty decks, each saying NO TAPE.
 its WAVs, by name. A WAV on the rack shows its place there on the right (RACK 3). Other sound files (MP3, AIFF, FLAC
 and so on) are listed dimmed, so you can see they're there, but they don't play.
 
-![The library at the top of the stick: DRUMS/, FIELD/, then BELLS, DRONE, PAD and PULSE on the rack as RACK 1 to 4, PAD chosen, and VINYL; at the foot REC: ON/OFF  HOLD REC: DUB  RACK 6/64](img/screen-library.png "The library")
+![The library at the top of the stick: DRUMS/, FIELD/, SESSIONS/, then BELLS, DRONE, PAD and PULSE on the rack as RACK 1 to 4, PAD chosen, and VINYL; at the foot REC: ON/OFF  HOLD REC: DUB  RACK 6/64](img/screen-library.png "The library")
 
 | Control | What it does |
 | --- | --- |
@@ -127,7 +130,8 @@ playing, a slow stick may make the preview skip: the decks come first.
 ### The rack
 
 The rack is the list of tapes the decks can play: up to 64, in the order you chose them. Each deck takes any tape on
-it, and two decks can play the same tape. The rack starts empty each time the stick goes in.
+it, and two decks can play the same tape. The rack is empty on a new stick. After that it comes back each time the
+stick goes in (see The session, below).
 
 A WAV you put on the rack also goes onto the first empty deck, if there is one, paused. So with all four decks
 empty, the first four WAVs you choose fill decks 1 to 4, and the rest only go on the rack. The top line says where
@@ -191,6 +195,22 @@ Make a dub when:
 Speeds that would go below 8 kHz aren't offered: a 22.05 kHz WAV can be dubbed at 15 or 7.5 ips, but not 3.75. A
 48 kHz WAV gives dubs at 48, 24 and 12 kHz. Making the dub needs room on the stick in one piece. If the stick is
 nearly full, finding that room can take a few seconds, and the decks may drop out meanwhile.
+
+### The session
+
+flutter keeps your session on the stick by itself: the rack, which tape is on which deck, where each loop starts and
+ends, every deck's settings, speed and mute, the effects, and the lock. There's nothing to press. It's saved about
+two seconds after the last change, while the decks play on, and at once when you turn USB PORT back to COMPUTER.
+
+When the stick goes in again and USB PORT is on STICK, the top line says SESSION BACK and how many tapes. The decks
+are paused, so press PLAY when you're ready. Each stick keeps its own session, so you can have one a stick.
+
+If a WAV has been moved, renamed or deleted since, the top line says so (1 WAV NOT FOUND, and its name). Its deck is
+empty and the rest comes back. If you put the file back where it was before you change anything, it's there the next
+time.
+
+To start afresh each time, turn RESUME SESSION off in the settings. To clear the decks and settings but keep the
+rack, use SHIFT + SAVE (part 7).
 
 ---
 
@@ -360,17 +380,19 @@ starts. The decks keep playing meanwhile.
 | CHANGE TAPE | AT ONCE: the TAPE dial changes the tape as the knob rests. AT LOOP: a playing deck finishes its loop first, showing CUED until it comes round; turning back to the tape playing calls the change off. | AT ONCE |
 | ACCENT | The highlight colour: orange, amber, red, pink, violet, blue, cyan or green. | Orange |
 | USB PORT | COMPUTER, STICK or STICK + TEST (below). It's never saved: the FM-1 always starts on COMPUTER. | COMPUTER |
+| RESUME SESSION | ON: the stick keeps your session, and it comes back when the stick goes in. OFF: nothing is kept, and the rack starts empty. A session already on the stick stays there. | ON |
 
 ### USB PORT
 
 The FM-1 has one USB port, and this says what's on it.
 
 - **COMPUTER**: a computer, for updates, USB audio and MIDI, and flutter's log.
-- **STICK**: the port looks for a USB stick. Once the stick is found, the rack is the stick's, empty until you choose
-  WAVs in the library. The row's right side says what's happening: looking for a stick, "SAVE opens the library",
+- **STICK**: the port looks for a USB stick. Once the stick is found, your session on it comes back, or the rack is
+  empty until you choose WAVs in the library. The row's right side says what's happening: looking for a stick, "SAVE opens the library",
   how many tapes are on the rack, or what went wrong.
 - **STICK + TEST**: first measures the stick's speed and shows it (R 612 W 405 KB/S, its reads and writes). It
-  writes a scratch file, reads it back and deletes it. The rack is empty while it runs.
+  writes a scratch file, reads it back and deletes it. The rack is empty while it runs, and then your session comes
+  back, paused.
 
 While the port is on a stick, a computer can't see the FM-1. Turn the row back to COMPUTER, or switch the FM-1 off
 and on.
@@ -386,6 +408,9 @@ flutter writes only:
 - **Your dubs**, in `TAPES` (made if it isn't there). A dub is made as `TAPES/DUB.TMP` and named only when it's
   finished, so if the stick is pulled out or the power goes while it's made, `DUB.TMP` is all that's left, and the
   next dub uses it again. You can delete it on a computer.
+- **Your session**, in `SESSIONS`: two small text files, `LAST A.TXT` and `LAST B.TXT`, written in turn so that one
+  is always whole, even if the stick is pulled out in the middle. They're for flutter only: one that's been edited
+  isn't used. Delete them and the stick starts with an empty rack.
 - **The speed test's scratch file**, `FLUTTER.TMP` (1 MiB), with STICK + TEST only. It's deleted when the test ends.
 
 Dubs are ordinary WAV files: a computer plays them, and you can copy, rename or delete them there. A dub's name is
@@ -404,6 +429,10 @@ it's formatted NTFS or for a Mac: format it FAT32 or exFAT on a computer.
 
 **A WAV isn't on the list.** Only files ending `.wav` are listed (and other sound files, dimmed). Hidden and system
 files, and files and folders whose names start with a dot, are left out. A folder lists its first 400 entries.
+
+**The session didn't come back.** Check that RESUME SESSION is ON. If the stick was pulled out within a couple of
+seconds of a change, that last change isn't in it. If the top line said SESSION, NOT SAVED, the stick couldn't be
+written: it may be full or write-protected.
 
 **No sound.** Turn MASTER up. Check that the deck has a tape (not NO TAPE), that it's playing (an arrow under it,
 not a pause sign), that its speed isn't ×0, and that it isn't muted.

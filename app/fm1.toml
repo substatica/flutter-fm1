@@ -27,6 +27,6 @@ title = "flutter"
 author = "substatica"
 description = "Beta. An Experimental Tape Machine: four tape decks playing loops from WAV files on a USB stick, each at its own speed and length, so they drift against each other. Each deck has a motor to drag, push, stop and reverse, tape character (wow, flutter, age, saturation, damage) and sends to a tape echo, a reverb, a chorus and a flanger. Choose your WAVs in its library, any of them on any deck, and make dubs of them at 15, 7.5 or 3.75 ips. Recording onto the loops comes next. Needs a FAT32 or exFAT USB stick on a powered OTG cable."
 tags = ["sampler", "ambient", "experimental"]
-install = "https://substatica.github.io/flutter-fm1/install/"   # (the site: not published yet, nor the repo)
+install = "https://substatica.github.io/flutter-fm1/install/"   # (the site: tools/make_site.sh, on gh-pages)
 site = "https://substatica.github.io/flutter-fm1/"
 screenshot = "app/docs/img/screen-playing.png"   # the manual's (tests/host/screens.txt)

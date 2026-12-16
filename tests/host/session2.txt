@@ -1,0 +1,41 @@
+# (tests/run_host_tests.sh: STICKIMG is the stick session.txt left, its newest session's sum spoiled and Bass.wav gone)
+# The older session is the one put back (tape 2's level 40, not 30), Bass left out and said: two tapes on the rack, deck
+# 2 empty, the others on theirs; the file not written again till something changes, then it is, over the spoiled one.
+wait 2700
+tap GLO
+wait 200
+turn SELECT 9
+wait 100
+turn K1 1
+wait 100
+usbh stick STICKIMG
+wait 1000
+shot s3-missing.png
+expect rack_stick 1
+expect ses_num 4
+expect ses_back 2
+expect ses_missing 1
+expect rack 2
+expect deck1_tape 1
+expect deck2_loaded 0
+expect deck3_tape 2
+expect deck2_level 40
+expect deck3_mute 1
+expect deck1_start >44100
+expect lock 1
+wait 4000
+expect ses_saves 0
+expect drive_writes 0
+tap GLO
+wait 200
+tap PLAY
+wait 800
+expect deck1_play 1
+expect deck3_play 1
+expect deck1_under 0
+expect sk_ramp_bad 0
+turn K2 -5
+wait 3500
+expect ses_saves 1
+expect ses_num 5
+expect io_errors 0

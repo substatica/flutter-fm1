@@ -4,6 +4,7 @@
  * with files (built with -DFF_USE_MKFS=1 -DFM1B_SD_EXFAT=1).
  *
  *   stick_img [--exfat] KIND OUT.img [MiB]       (FAT32 and 64 MiB by default)
+ *   stick_img spoil IN.img PATH                  (a stick's newest session's sum made wrong, and PATH taken off it)
  *
  * KIND:
  *   drive    /LOOPS with three files that are not WAVs and a folder (the probe's listing: drive.txt)
@@ -458,6 +459,46 @@ static void demo_stick(void)
     odd_wav("/Vinyl.wav", 0x55u, 2, 0, 44100);          /* a WAV of MP3: the manual's refusal */
 }
 
+/* a session file's number (session.c: FLUTTER SESSION 1, NUMBER n), 0: none; a byte of it changed if `spoil` */
+static uint32_t session(const char *path, int spoil)
+{
+    FIL f;
+    UINT n;
+    char b[64] = "";
+    uint32_t num = 0;
+    if (f_open(&f, path, FA_READ | FA_WRITE) != FR_OK) return 0;
+    f_read(&f, b, sizeof b - 1u, &n);
+    sscanf(b, "FLUTTER SESSION 1 NUMBER %u", &num);
+    if (spoil) {
+        f_lseek(&f, 200);
+        f_read(&f, b, 1, &n), b[0] ^= 1;
+        f_lseek(&f, 200);
+        f_write(&f, b, 1, &n);
+    }
+    f_close(&f);
+    return num;
+}
+
+static int spoil_stick(const char *image, const char *gone)
+{
+    static const char *const S[2] = {"/SESSIONS/LAST A.TXT", "/SESSIONS/LAST B.TXT"};
+    static FATFS fs;
+    uint32_t a, b;
+    img = fopen(image, "r+b");
+    if (!img) fail("not opened:", image);
+    fseek(img, 0, SEEK_END);
+    nsec = (uint32_t)(ftell(img) / 512);
+    if (f_mount(&fs, "", 1) != FR_OK) fail("not mounted:", image);
+    a = session(S[0], 0), b = session(S[1], 0);
+    if (!a || !b) fail("not two sessions on", image);
+    session(S[b > a], 1);
+    if (f_unlink(gone) != FR_OK) fail("not there:", gone);
+    f_mount(0, "", 0);
+    fclose(img);
+    printf("%s: session %u spoiled, %u left; %s gone\n", image, a > b ? a : b, a > b ? b : a, gone);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     static BYTE work[4096];
@@ -465,6 +506,8 @@ int main(int argc, char **argv)
     MKFS_PARM opt = {FM_FAT32, 0, 0, 0, 0};
     uint32_t mib;
     const char *kind;
+    if (argc > 3 && !strcmp(argv[1], "spoil"))
+        return spoil_stick(argv[2], argv[3]);
     if (argc > 1 && !strcmp(argv[1], "--exfat"))
         opt.fmt = FM_EXFAT, argc--, argv++;
     mib = argc > 3 ? (uint32_t)atoi(argv[3]) : 64u;

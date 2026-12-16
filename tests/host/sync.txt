@@ -204,10 +204,105 @@ expect deck2_tape 3
 expect io_errors 0
 # SHIFT + SAVE: everything cleared, asked first (another press, and nothing changes): every deck emptied and
 # stopped, the lock off, the mutes off, every tape's settings and speed and every effect (the tapes' and the shared)
-# as at first
+# as at first (moved: how many are not): first every effect and character dial turned, on all four tapes
 tap FX
 wait 100
-turn ALGO -1
+turn ALGO -6
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+turn K2 3
+wait 40
+turn K3 3
+wait 40
+turn K4 3
+wait 40
+key 0 up
+wait 100
+turn ALGO 1
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+key 0 up
+wait 100
+turn ALGO 1
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+turn K2 3
+wait 40
+turn K3 3
+wait 40
+turn K4 3
+wait 40
+key 0 up
+wait 100
+turn ALGO 1
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+turn K2 3
+wait 40
+key 0 up
+wait 100
+turn ALGO 1
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+turn K2 3
+wait 40
+key 0 up
+wait 100
+turn ALGO 1
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+turn K2 3
+wait 40
+turn K3 3
+wait 40
+key 0 up
+wait 100
+tap ENV
+wait 100
+turn ALGO -2
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+turn K2 3
+wait 40
+turn K3 3
+wait 40
+turn K4 3
+wait 40
+key 0 up
+wait 100
+turn ALGO 1
+wait 60
+key 0 down
+wait 40
+turn K1 3
+wait 40
+key 0 up
+wait 100
+expect moved >40
+tap FX
+wait 100
+turn ALGO -6
 wait 60
 turn K1 5
 wait 400
@@ -246,6 +341,13 @@ wait 100
 turn K2 -1
 wait 100
 expect deck2_mute 1
+press SEL
+wait 700
+release SEL
+wait 100
+expect deck1_mute 0
+expect deck3_mute 1
+expect deck4_mute 1
 tap SEQ
 wait 300
 expect lock 1
@@ -276,6 +378,10 @@ expect deck1_echo 0
 expect deck2_echo 0
 expect deck2_verb 20
 expect echo_time 450
+expect moved 0
+expect deck1_speed 0
+expect deck2_speed 0
+expect deck3_speed 0
 expect io_errors 0
 # SOLO: SEL the page (K1-K4: each tape on, right, or muted, left); SEL held, tape 1 soloed; held again (it the only
 # one on), every tape on
@@ -327,3 +433,23 @@ expect deck2_mute 1
 tap HOME
 wait 100
 expect page 0
+# a tape muted from its keys (its live button 3) while SOLO shows: its dial turns too (the two shots the same, which
+# run_host_tests.sh checks: the page as it stands, and drawn afresh)
+tap SEL
+wait 200
+expect page 4
+expect deck1_mute 0
+key 5 down
+wait 60
+key 5 up
+wait 200
+expect deck1_mute 1
+wait 4000
+shot solo-key.png
+tap HOME
+wait 100
+tap SEL
+wait 4000
+shot solo-drawn.png
+tap HOME
+wait 100
